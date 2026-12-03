@@ -3,14 +3,14 @@
 Minimal dark, portable Windows network utility. Built with native WPF/.NET 8; no Electron, browser runtime, Python, tray icon, startup task, service, telemetry, scheduled task, or background monitor.
 
 ## Download
-Go to the [**Releases**](../../releases/latest) page, download `NETFORGE-vX.Y.Z-win-x64.zip`, unzip it and run `NETFORGE.exe`. Nothing needs to be installed: the EXE includes .NET.
+Go to the [**Releases**](../../releases/latest) page, download `NETFORGE-v1.2.3-win-x64.zip`, unzip it and run `NETFORGE.exe`. Nothing needs to be installed: the EXE includes .NET.
 
 Works on **Windows 10 (version 1607 or newer) and Windows 11**, 64-bit.
 
 The EXE is not code-signed, so Windows SmartScreen may say "Unknown publisher" (More info > Run anyway). Some antivirus programs can also flag unsigned tools like this one by mistake. To check that your download is genuine, compare its SHA-256 with `SHA256SUMS.txt` on the release page:
 
 ```powershell
-Get-FileHash .\NETFORGE-vX.Y.Z-win-x64.zip -Algorithm SHA256
+Get-FileHash .\NETFORGE-v1.2.3-win-x64.zip -Algorithm SHA256
 ```
 
 You can also read the source here and build it yourself (see below).
