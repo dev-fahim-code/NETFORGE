@@ -1,0 +1,88 @@
+# NETFORGE 1.2.3
+
+Minimal dark, portable Windows network utility. Built with native WPF/.NET 8; no Electron, browser runtime, Python, tray icon, startup task, service, telemetry, scheduled task, or background monitor.
+
+## Download
+Go to the [**Releases**](../../releases/latest) page, download `NETFORGE-vX.Y.Z-win-x64.zip`, unzip it and run `NETFORGE.exe`. Nothing needs to be installed: the EXE includes .NET.
+
+Works on **Windows 10 (version 1607 or newer) and Windows 11**, 64-bit.
+
+The EXE is not code-signed, so Windows SmartScreen may say "Unknown publisher" (More info > Run anyway). Some antivirus programs can also flag unsigned tools like this one by mistake. To check that your download is genuine, compare its SHA-256 with `SHA256SUMS.txt` on the release page:
+
+```powershell
+Get-FileHash .\NETFORGE-vX.Y.Z-win-x64.zip -Algorithm SHA256
+```
+
+You can also read the source here and build it yourself (see below).
+
+## Modules
+- **Overview:** status, every connected adapter (Ethernet and Wi-Fi), a changeable ping target and **DNS latency** (auto-refresh every 10 s), IP / gateway / IPv4 and IPv6 DNS servers per adapter, recent operations. Quick actions: flush DNS, create backup, **Undo last change**, renew connection, full network reset.
+- **DNS Manager:** DHCP reset, 15 built-in providers with a "Best for" note (Cloudflare, Google, Control D, DNS.SB, NextDNS, Quad9, OpenDNS, DNS4EU, AdGuard, CleanBrowsing and filtered variants), custom IPv4 and IPv6 DNS, optional **encrypted DNS (DoH, Windows 11)**, current DNS view, and **Find fastest DNS** (real lookups + ping; add your own servers; optional IPv6).
+- **Adapter Tuning:** conservative Ethernet and Wi-Fi profiles. Preview shows current -> new values and a summary before anything changes.
+- **TCP / MTU:** read TCP settings, safe baseline, restore Windows defaults, optional IPv4 MTU.
+- **Diagnostics:** 20-packet ping, gateway test, **live ping graph** (lag spikes, loss, jitter), **game region test** (delay to data centers worldwide).
+- **Backup & Restore:** automatic backups, Undo, restore a chosen file, delete old backups.
+- **Settings:** how many backups to keep, open log / backup / data folder, reset saved settings.
+
+Every output box has **Copy output / Save output / Clear** buttons.
+
+## Build requirements
+- Windows 10/11
+- .NET 8 SDK (Windows)
+- PowerShell 5.1 (built into Windows)
+
+## Build portable single-file EXE
+Open PowerShell in this folder (preferably NOT inside Documents/OneDrive, e.g. `C:\NETFORGE`) and run:
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+.\build.ps1
+```
+
+Output: `dist\NETFORGE.exe`. The EXE includes the .NET runtime, so it runs without installing .NET. It is not code-signed, so Windows SmartScreen may show an unknown-publisher warning (More info > Run anyway).
+
+## Install (optional)
+```powershell
+.\install.ps1      # copies the EXE to %LOCALAPPDATA%\Programs\NETFORGE + Start menu/Desktop shortcuts
+.\uninstall.ps1    # removes it (add -RemoveData to also delete backups, log and settings)
+```
+
+## Running
+NETFORGE starts as administrator: Windows shows one UAC prompt when you open it, and after that changes need no further prompts. Declining the prompt simply means the app does not start. (To start without administrator rights, set `requestedExecutionLevel` to `asInvoker` in `NetForge\app.manifest` and rebuild; then each change asks for permission, and the sidebar has a **Restart as administrator** button.)
+
+## Where files are kept (`%LOCALAPPDATA%\NETFORGE`)
+- `Backups\` - `NETFORGE_netsh_*.txt` (network configuration) and `NETFORGE_adapter_properties_*.csv` (driver settings). The newest 30 are kept automatically.
+- `Logs\netforge.log` - what NETFORGE did and any errors (useful when reporting a bug).
+- `settings.json` - window size/position and your last choices.
+
+## Undo
+Before every change NETFORGE saves a backup. **Undo last change** restores the newest one: the network configuration and any adapter driver settings that changed since. A safety copy of the state before the undo is also saved (`NETFORGE_prerestore_*`), which Undo ignores, so pressing Undo twice does not flip back and forth.
+
+## Notes and limits
+- DNS can affect lookup speed, filtering and privacy; it does not directly reduce game-server ping.
+- TCP settings do not optimize UDP gameplay traffic such as Valorant's.
+- MTU should be left alone unless you have measured a path-MTU problem.
+- DoH (encrypted DNS) needs Windows 11 and uses a built-in provider (not NextDNS, which needs your own profile ID); plain-DNS fallback stays enabled so you cannot lose internet access.
+- The game region test measures AWS data centers (a guide to distance and routing), not your game's own servers.
+- Adapter advanced-property choices are driver-dependent. Applying a profile does not restart the adapter; reconnect it or restart Windows if a change does not take effect.
+- Ethernet link speed is negotiated by the adapter, cable and switch port. NETFORGE will not force 1 Gbps.
+- ICMP ping spikes can reflect router ICMP rate-limiting and do not by themselves prove in-game packet loss.
+- If an elevated operation times out (3 minutes), it cannot be cancelled and may still finish.
+
+## Safety
+- Every apply action asks for confirmation.
+- DNS, adapter, TCP, MTU, reset and restore actions create a backup first, inside the same elevated step.
+- The elevated script is verified by SHA-256 before it runs, so it cannot be swapped after creation.
+- No automatic tuning on launch. No background activity after closing the window. No telemetry. No automatic updates.
+
+## Report a bug
+Open an [issue](../../issues/new/choose). Please include your NETFORGE version, your Windows version and the log (Settings > Open log file). Remove anything you do not want to share, such as IP addresses.
+
+## Privacy
+No telemetry, no accounts, no web requests. Everything NETFORGE saves stays in `%LOCALAPPDATA%\NETFORGE`. See [PRIVACY.md](PRIVACY.md) for exactly what it does on the network.
+
+## License
+MIT License, Copyright (c) 2026 dev-fahim-code. See the `LICENSE` file.
+The released `NETFORGE.exe` is self-contained and includes the .NET runtime (MIT License, Microsoft).
+
+See `CHANGELOG.md` for what changed in each version.

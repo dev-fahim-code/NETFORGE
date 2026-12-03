@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>NETFORGE</AssemblyName>
+    <RootNamespace>NETFORGE</RootNamespace>
+    <Version>1.2.3</Version>
+    <Product>NETFORGE</Product>
+    <Description>NETFORGE network control center</Description>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>netforge_app.ico</ApplicationIcon>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Embedded so the window title bar / taskbar can show it too -->
+    <Resource Include="netforge_app.ico" />
+  </ItemGroup>
+</Project>

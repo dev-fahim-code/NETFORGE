@@ -1,0 +1,16 @@
+# Build output (build.ps1 may also create dist_YYYYMMDD_HHMMSS folders)
+bin/
+obj/
+dist*/
+
+# Visual Studio / Rider / VS Code
+.vs/
+.idea/
+.vscode/
+*.user
+*.suo
+
+# Never commit release packages, logs or machine-specific files
+*.zip
+*.log
+Thumbs.db
