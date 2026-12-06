@@ -142,6 +142,9 @@ public static class NetOps
     [DllImport("kernel32.dll")]
     private static extern uint GetOEMCP();
 
+    [DllImport("kernel32.dll")]
+    private static extern uint GetACP();
+
     [DllImport("iphlpapi.dll")]
     private static extern int GetBestInterface(uint destAddr, out uint bestIfIndex);
 
@@ -152,6 +155,13 @@ public static class NetOps
         // The OEM code page is a system-wide setting; the user's culture can differ from it.
         try { return Encoding.GetEncoding((int)GetOEMCP()); }
         catch { return Encoding.UTF8; }
+    }
+
+    // Windows PowerShell's "-Encoding Default" (used for the netsh dump) is the system ANSI code page.
+    private static Encoding AnsiEncoding()
+    {
+        try { return Encoding.GetEncoding((int)GetACP()); }
+        catch { return Encoding.Latin1; }
     }
 
     /// <summary>Index of the IPv4 interface Windows would really use to reach the internet, or -1.</summary>
@@ -457,32 +467,57 @@ if ($rows.Count -gt 0) {
     /// <summary>
     /// Restore a backup: network configuration (netsh dump) plus any adapter settings that changed since
     /// (from the matching CSV). A safety backup of the current state is made first.
+    ///
+    /// The backup folder is writable by any program running as the user, so the files are never trusted:
+    /// each is read once and checked by <see cref="BackupValidator"/>, and exactly the bytes that passed are
+    /// embedded in the elevated script (which RunElevated verifies by SHA-256). Nothing is executed from the
+    /// original path, so the file cannot be swapped between the check and the restore. A file that fails the
+    /// check is refused before any UAC prompt and nothing is changed.
     /// </summary>
     public static string RestoreBackup(string netshPath)
     {
         if (!File.Exists(netshPath)) throw new FileNotFoundException("Backup file not found.", netshPath);
 
-        string? csv = null;
+        byte[] netshBytes = ReadBackupFile(netshPath);
+        var check = BackupValidator.ValidateNetshDump(netshBytes, AnsiEncoding());
+        if (!check.Ok) throw RejectedBackup(netshPath, check);
+
+        string? csvText = null;
         var m = BackupNameRx.Match(Path.GetFileName(netshPath));
         if (m.Success)
         {
             string dir = Path.GetDirectoryName(netshPath) ?? BackupDir;
             string candidate = Path.Combine(dir, $"NETFORGE_adapter_properties_{m.Groups["stamp"].Value}.csv");
-            if (File.Exists(candidate)) csv = candidate;
+            if (File.Exists(candidate))
+            {
+                var csvCheck = BackupValidator.ValidateAdapterCsv(ReadBackupFile(candidate), out csvText);
+                if (!csvCheck.Ok) throw RejectedBackup(candidate, csvCheck);
+            }
         }
 
         var sb = new StringBuilder(BackupScript("prerestore"));
         sb.AppendLine("'Restoring network configuration...'");
-        sb.AppendLine("$f = '" + Q(netshPath) + "'");
-        sb.AppendLine("$o = (& netsh.exe exec $f 2>&1 | Out-String).Trim()");
-        sb.AppendLine("if ($LASTEXITCODE -ne 0) { throw ('netsh exec failed: ' + $o) }");
-        sb.AppendLine("if ($o) { $o }");
-        if (csv != null)
+        // The checked bytes are written to a new file under C:\Windows\Temp (users cannot modify files an
+        // administrator creates there) and that copy is what netsh runs.
+        sb.AppendLine("$bytes = [Convert]::FromBase64String('" + Convert.ToBase64String(netshBytes) + "')");
+        sb.AppendLine("$f = Join-Path $env:SystemRoot ('Temp\\netforge_restore_' + [guid]::NewGuid().ToString('N') + '.txt')");
+        sb.AppendLine("try {");
+        sb.AppendLine("  try {");
+        sb.AppendLine("    $fs = [IO.File]::Open($f, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)");
+        sb.AppendLine("    try { $fs.Write($bytes, 0, $bytes.Length) } finally { $fs.Dispose() }");
+        sb.AppendLine("  } catch { throw ('Could not stage the checked backup file: ' + $_.Exception.Message) }");
+        sb.AppendLine("  $o = (& netsh.exe exec $f 2>&1 | Out-String).Trim()");
+        sb.AppendLine("  if ($LASTEXITCODE -ne 0) { throw ('netsh exec failed: ' + $o) }");
+        sb.AppendLine("  if ($o) { $o }");
+        sb.AppendLine("} finally { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }");
+        if (csvText != null)
         {
+            string csvB64 = Convert.ToBase64String(new UTF8Encoding(false).GetBytes(csvText));
             sb.AppendLine("''");
             sb.AppendLine("'Checking adapter driver settings...'");
             sb.AppendLine("$restored = 0");
-            sb.AppendLine("foreach ($r in @(Import-Csv -LiteralPath '" + Q(csv) + "')) {");
+            sb.AppendLine("$csv = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + csvB64 + "'))");
+            sb.AppendLine("foreach ($r in @($csv | ConvertFrom-Csv)) {");
             sb.AppendLine("  if ([string]::IsNullOrEmpty($r.RegistryKeyword) -or [string]::IsNullOrEmpty($r.RegistryValue)) { continue }");
             sb.AppendLine("  $cur = Get-NetAdapterAdvancedProperty -Name $r.Name -RegistryKeyword $r.RegistryKeyword -ErrorAction SilentlyContinue | Select-Object -First 1");
             sb.AppendLine("  if (-not $cur) { continue }");
@@ -498,6 +533,23 @@ if ($rows.Count -gt 0) {
         sb.AppendLine("''");
         sb.AppendLine("'Done. If an adapter setting does not take effect, disconnect/reconnect the adapter or restart Windows.'");
         return RunElevated(sb.ToString());
+    }
+
+    private static byte[] ReadBackupFile(string path)
+    {
+        var fi = new FileInfo(path);
+        if (fi.Length > BackupValidator.MaxFileBytes)
+            throw new InvalidOperationException($"Restore cancelled: '{fi.Name}' is larger than a NETFORGE backup should be. Nothing was changed.");
+        return File.ReadAllBytes(path);
+    }
+
+    private static InvalidOperationException RejectedBackup(string path, BackupCheck check)
+    {
+        string name = Path.GetFileName(path);
+        string where = check.Line > 0 ? $" (line {check.Line})" : "";
+        AppLog.Error($"Restore refused for {name}: {check.Message}{where}");
+        return new InvalidOperationException(
+            $"Restore cancelled: '{name}' is not an unmodified NETFORGE backup{where}. {check.Message} Nothing was changed.");
     }
 
     /// <summary>Keep only the newest <paramref name="keepSets"/> backup sets (txt + csv). Returns how many sets were deleted.</summary>
