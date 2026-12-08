@@ -1,45 +1,49 @@
 <Window x:Class="NETFORGE.MainWindow"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- Title="NETFORGE 1.2.3" Height="700" Width="1100" MinHeight="480" MinWidth="800"
+ xmlns:local="clr-namespace:NETFORGE"
+ Title="NETFORGE 1.2.4" Height="760" Width="1180" MinHeight="480" MinWidth="800"
  Icon="netforge_app.ico"
  WindowStyle="SingleBorderWindow" ResizeMode="CanResize"
  WindowStartupLocation="CenterScreen"
- Background="#101216" Foreground="#F0F3F8" FontFamily="Segoe UI">
+ Background="{DynamicResource Bg}" Foreground="{DynamicResource TextMain}" FontFamily="Segoe UI">
  <Grid>
   <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
 
   <Grid Grid.Row="0">
-   <Grid.ColumnDefinitions><ColumnDefinition Width="210"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+   <Grid.ColumnDefinitions><ColumnDefinition Width="196"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
 
    <!-- ============================== Sidebar ============================== -->
-   <Border Grid.Column="0" Background="#14181E" BorderBrush="#232B36" BorderThickness="0,0,1,0">
+   <Border Grid.Column="0" Background="{DynamicResource Sidebar}" BorderBrush="{DynamicResource Border}" BorderThickness="0,0,1,0">
     <DockPanel Margin="12,18,12,14">
-     <StackPanel DockPanel.Dock="Top" Margin="8,0,0,18">
-      <TextBlock Text="NETFORGE" FontSize="20" FontWeight="Bold" Foreground="#F0F3F8"/>
-      <TextBlock Text="Network control center" FontSize="11" Foreground="#65A8FF" Margin="1,1,0,0"/>
+     <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="6,0,0,22">
+      <Image x:Name="LogoImage" Width="38" Height="38" RenderOptions.BitmapScalingMode="HighQuality" VerticalAlignment="Center"/>
+      <StackPanel Margin="10,0,0,0" VerticalAlignment="Center">
+       <TextBlock Text="NETFORGE" FontSize="16" FontWeight="Bold" Foreground="{DynamicResource TextMain}"/>
+       <TextBlock Text="Network control" FontSize="10.5" Foreground="{DynamicResource Accent}" Margin="1,1,0,0"/>
+      </StackPanel>
      </StackPanel>
      <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
       <TextBlock x:Name="AdminStatus" Text="Standard mode · UAC prompt on apply" TextWrapping="Wrap"
-        Foreground="#9AA6B5" FontSize="11" Margin="8,0,0,6"/>
-      <Button x:Name="AdminButton" Content="Restart as administrator" Background="#2869B2"
-        Margin="0" Padding="10,7" Click="AdminButton_Click"
+        Foreground="{DynamicResource TextMuted}" FontSize="11" Margin="4,0,0,6"/>
+      <Button x:Name="AdminButton" Content="Restart as administrator" Style="{StaticResource PrimaryButton}"
+        Margin="0" Padding="10,8" Click="AdminButton_Click"
         ToolTip="Windows asks for permission once. After that NETFORGE no longer asks before each change."/>
      </StackPanel>
      <ListBox x:Name="NavList" SelectionChanged="Nav_Changed">
-      <ListBoxItem Content="Overview"/>
-      <ListBoxItem Content="DNS Manager"/>
-      <ListBoxItem Content="Adapter Tuning"/>
-      <ListBoxItem Content="TCP / MTU"/>
-      <ListBoxItem Content="Diagnostics"/>
-      <ListBoxItem Content="Backup &amp; Restore"/>
-      <ListBoxItem Content="Settings" Margin="0,18,0,1"/>
+      <ListBoxItem><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE80F;"/><TextBlock Text="Overview" VerticalAlignment="Center"/></StackPanel></ListBoxItem>
+      <ListBoxItem><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE774;"/><TextBlock Text="DNS Manager" VerticalAlignment="Center"/></StackPanel></ListBoxItem>
+      <ListBoxItem><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE839;"/><TextBlock Text="Adapter Tuning" VerticalAlignment="Center"/></StackPanel></ListBoxItem>
+      <ListBoxItem><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE8AB;"/><TextBlock Text="TCP / MTU" VerticalAlignment="Center"/></StackPanel></ListBoxItem>
+      <ListBoxItem><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE9D9;"/><TextBlock Text="Diagnostics" VerticalAlignment="Center"/></StackPanel></ListBoxItem>
+      <ListBoxItem><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE777;"/><TextBlock Text="Backup &amp; Restore" VerticalAlignment="Center"/></StackPanel></ListBoxItem>
+      <ListBoxItem Margin="0,18,0,2"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource NavIcon}" Text="&#xE713;"/><TextBlock Text="Settings" VerticalAlignment="Center"/></StackPanel></ListBoxItem>
      </ListBox>
     </DockPanel>
    </Border>
 
    <!-- ============================== Pages ============================== -->
-   <TabControl x:Name="MainTabs" Grid.Column="1" Margin="26,0,14,0" Foreground="#F0F3F8">
+   <TabControl x:Name="MainTabs" Grid.Column="1" Margin="26,0,14,0" Foreground="{DynamicResource TextMain}">
 
    <!-- ============================== Overview ============================== -->
    <TabItem Header="Overview">
@@ -48,24 +52,27 @@
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*" MinHeight="150"/></Grid.RowDefinitions>
       <StackPanel Grid.Row="0">
        <DockPanel>
-        <CheckBox x:Name="AutoRefresh" DockPanel.Dock="Right" Content="Auto-refresh every 10 s" IsChecked="True" Margin="4,20,4,0"
-          ToolTip="Re-reads the adapters, ping and DNS latency every 10 seconds while this page is open."/>
+        <StackPanel DockPanel.Dock="Right" Margin="4,12,4,0" HorizontalAlignment="Right">
+         <Button Content="Refresh status" Margin="0" Padding="12,6" Click="Refresh_Click"/>
+         <CheckBox x:Name="AutoRefresh" Content="Auto refresh" IsChecked="True" Margin="2,8,0,0"
+           ToolTip="Re-reads the adapters, ping and DNS latency while this page is open. Set how often in Settings."/>
+        </StackPanel>
         <TextBlock Style="{StaticResource PageTitle}" Text="Network overview"/>
        </DockPanel>
        <TextBlock x:Name="LastUpdated" Style="{StaticResource Hint}" Margin="4,0,0,0" Text="Reading your network..."/>
        <UniformGrid Columns="4" Margin="-4,6,-4,6">
         <Border Style="{StaticResource Card}" Margin="4"><StackPanel>
          <TextBlock Style="{StaticResource Label}" Text="STATUS" Margin="0"/>
-         <TextBlock x:Name="StatusValue" Text="Checking..." FontSize="18" FontWeight="SemiBold" Margin="0,6,0,0" TextWrapping="Wrap"/>
+         <TextBlock x:Name="StatusValue" Text="Checking..." FontSize="19" FontWeight="SemiBold" Margin="0,6,0,0" TextWrapping="Wrap"/>
         </StackPanel></Border>
         <Border Style="{StaticResource Card}" Margin="4"><StackPanel>
          <TextBlock Style="{StaticResource Label}" Text="ACTIVE ADAPTERS" Margin="0"/>
-         <TextBlock x:Name="AdapterValue" Text="Loading..." FontSize="18" FontWeight="SemiBold" Foreground="#F0F3F8" Margin="0,6,0,0" TextWrapping="Wrap"/>
+         <TextBlock x:Name="AdapterValue" Text="Loading..." FontSize="19" FontWeight="SemiBold" Foreground="{DynamicResource TextMain}" Margin="0,6,0,0" TextWrapping="Wrap"/>
          <TextBlock x:Name="AdapterSub" Style="{StaticResource Label}" Text="" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
         </StackPanel></Border>
         <Border Style="{StaticResource Card}" Margin="4"><StackPanel>
          <TextBlock Style="{StaticResource Label}" Text="PING" Margin="0"/>
-         <TextBlock x:Name="LatencyValue" Text="—" FontSize="18" FontWeight="SemiBold" Foreground="#F0F3F8" Margin="0,6,0,0"/>
+         <TextBlock x:Name="LatencyValue" Text="—" FontSize="19" FontWeight="SemiBold" Foreground="{DynamicResource TextMain}" Margin="0,6,0,0"/>
          <TextBox x:Name="PingTargetBox" Text="1.1.1.1" FontSize="12" Padding="6,3" Margin="0,6,0,0" MaxLength="253"
            KeyDown="PingTarget_KeyDown" LostFocus="PingTarget_LostFocus"
            ToolTip="Change what is pinged: a website or an IP address (for example google.com or 8.8.8.8), then press Enter."/>
@@ -73,12 +80,29 @@
         </StackPanel></Border>
         <Border Style="{StaticResource Card}" Margin="4"><StackPanel>
          <TextBlock Style="{StaticResource Label}" Text="DNS LATENCY" Margin="0"/>
-         <TextBlock x:Name="DnsLatencyValue" Text="—" FontSize="18" FontWeight="SemiBold" Foreground="#F0F3F8" Margin="0,6,0,0"/>
+         <TextBlock x:Name="DnsLatencyValue" Text="—" FontSize="19" FontWeight="SemiBold" Foreground="{DynamicResource TextMain}" Margin="0,6,0,0"/>
          <TextBlock x:Name="DnsLatencyServer" Style="{StaticResource Label}" Text="current DNS" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
         </StackPanel></Border>
        </UniformGrid>
 
-       <TextBlock Style="{StaticResource Section}" Text="Connected adapters" Margin="4,8,0,6"/>
+       <!-- Interactive network map -->
+       <Border Style="{StaticResource Card}">
+        <StackPanel>
+         <DockPanel>
+          <TextBlock DockPanel.Dock="Right" Style="{StaticResource Hint}" Margin="12,0,0,0" VerticalAlignment="Center"
+            Text="Hover for details · drag to move · double-click to reset"/>
+          <TextBlock Style="{StaticResource Section}" Text="Network map" VerticalAlignment="Center"/>
+         </DockPanel>
+         <local:TopologyView x:Name="Topology" Height="330" Margin="0,10,0,0"/>
+        </StackPanel>
+       </Border>
+
+       <DockPanel Margin="0,8,0,6">
+        <CheckBox x:Name="HideIps" DockPanel.Dock="Right" Content="Hide IP details" Margin="4,0,4,0" VerticalAlignment="Center"
+          Checked="HideIps_Changed" Unchecked="HideIps_Changed"
+          ToolTip="Masks IP addresses and gateways on this page (handy for screenshots). The Copy buttons still copy the real value."/>
+        <TextBlock Style="{StaticResource Section}" Text="Connected adapters" Margin="4,0,0,0" VerticalAlignment="Center"/>
+       </DockPanel>
        <TextBlock x:Name="AdapterEmpty" Style="{StaticResource Hint}" Visibility="Collapsed"
          Text="No network adapter is connected. Check the cable or turn Wi-Fi on."/>
        <ItemsControl x:Name="AdapterList" Focusable="False">
@@ -87,11 +111,11 @@
           <Border Style="{StaticResource Card}" Margin="0,0,0,8">
            <StackPanel>
             <DockPanel>
-             <TextBlock DockPanel.Dock="Right" Text="{Binding Speed}" Foreground="#9AA6B5" FontSize="12" VerticalAlignment="Center"
+             <TextBlock DockPanel.Dock="Right" Text="{Binding Speed}" Foreground="{DynamicResource TextMuted}" FontSize="12" VerticalAlignment="Center"
                ToolTip="Link speed"/>
              <StackPanel Orientation="Horizontal">
-              <TextBlock Text="{Binding Name}" Foreground="#F0F3F8" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
-              <Border Background="#1F3B2D" CornerRadius="4" Padding="6,1" Margin="10,0,0,0" VerticalAlignment="Center"
+              <TextBlock Text="{Binding Name}" Foreground="{DynamicResource TextMain}" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+              <Border Background="{DynamicResource GoodSoft}" CornerRadius="5" Padding="7,2" Margin="10,0,0,0" VerticalAlignment="Center"
                 ToolTip="Windows sends your internet traffic through this adapter.">
                <Border.Style>
                 <Style TargetType="Border">
@@ -103,7 +127,7 @@
                  </Style.Triggers>
                 </Style>
                </Border.Style>
-               <TextBlock Text="INTERNET" Foreground="#5CCB8A" FontSize="10" FontWeight="SemiBold"/>
+               <TextBlock Text="INTERNET" Foreground="{DynamicResource Good}" FontSize="10" FontWeight="SemiBold"/>
               </Border>
              </StackPanel>
             </DockPanel>
@@ -112,20 +136,32 @@
              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
              <StackPanel Grid.Row="0" Grid.Column="0" Margin="0,0,16,10">
-              <TextBlock Style="{StaticResource Label}" Text="IP ADDRESS (IPv4)" Margin="0"/>
-              <TextBlock Text="{Binding Ip}" Foreground="#F0F3F8" FontSize="14" Margin="0,3,0,0" TextWrapping="Wrap"/>
+              <DockPanel>
+               <Button DockPanel.Dock="Right" Style="{StaticResource CopyChip}" Content="Copy" Tag="ip" Click="CopyField_Click" ToolTip="Copy the IP address"/>
+               <TextBlock Style="{StaticResource Label}" Text="IP ADDRESS (IPv4)" Margin="0" VerticalAlignment="Center"/>
+              </DockPanel>
+              <TextBox Style="{StaticResource ValueBox}" Text="{Binding Ip, Mode=OneWay}"/>
              </StackPanel>
              <StackPanel Grid.Row="0" Grid.Column="1" Margin="0,0,0,10">
-              <TextBlock Style="{StaticResource Label}" Text="GATEWAY" Margin="0"/>
-              <TextBlock Text="{Binding Gateway}" Foreground="#F0F3F8" FontSize="14" Margin="0,3,0,0" TextWrapping="Wrap"/>
+              <DockPanel>
+               <Button DockPanel.Dock="Right" Style="{StaticResource CopyChip}" Content="Copy" Tag="gw" Click="CopyField_Click" ToolTip="Copy the gateway"/>
+               <TextBlock Style="{StaticResource Label}" Text="GATEWAY" Margin="0" VerticalAlignment="Center"/>
+              </DockPanel>
+              <TextBox Style="{StaticResource ValueBox}" Text="{Binding Gateway, Mode=OneWay}"/>
              </StackPanel>
              <StackPanel Grid.Row="1" Grid.Column="0" Margin="0,0,16,0">
-              <TextBlock Style="{StaticResource Label}" Text="DNS SERVERS · IPv4" Margin="0"/>
-              <TextBlock Text="{Binding Dns4}" Foreground="#F0F3F8" FontSize="14" Margin="0,3,0,0" TextWrapping="Wrap"/>
+              <DockPanel>
+               <Button DockPanel.Dock="Right" Style="{StaticResource CopyChip}" Content="Copy" Tag="dns4" Click="CopyField_Click" ToolTip="Copy the IPv4 DNS servers"/>
+               <TextBlock Style="{StaticResource Label}" Text="DNS SERVERS · IPv4" Margin="0" VerticalAlignment="Center"/>
+              </DockPanel>
+              <TextBox Style="{StaticResource ValueBox}" Text="{Binding Dns4, Mode=OneWay}"/>
              </StackPanel>
              <StackPanel Grid.Row="1" Grid.Column="1">
-              <TextBlock Style="{StaticResource Label}" Text="DNS SERVERS · IPv6" Margin="0"/>
-              <TextBlock Text="{Binding Dns6}" Foreground="#F0F3F8" FontSize="14" Margin="0,3,0,0" TextWrapping="Wrap"/>
+              <DockPanel>
+               <Button DockPanel.Dock="Right" Style="{StaticResource CopyChip}" Content="Copy" Tag="dns6" Click="CopyField_Click" ToolTip="Copy the IPv6 DNS servers"/>
+               <TextBlock Style="{StaticResource Label}" Text="DNS SERVERS · IPv6" Margin="0" VerticalAlignment="Center"/>
+              </DockPanel>
+              <TextBox Style="{StaticResource ValueBox}" Text="{Binding Dns6, Mode=OneWay}"/>
              </StackPanel>
             </Grid>
            </StackPanel>
@@ -137,14 +173,13 @@
 
        <TextBlock Style="{StaticResource Section}" Text="Quick actions" Margin="4,2,0,2"/>
        <WrapPanel>
-        <Button Content="Refresh status" Click="Refresh_Click"/>
         <Button Content="Flush DNS cache" Click="FlushDns_Click"/>
         <Button Content="Renew connection" Click="Renew_Click"
           ToolTip="Flush DNS and get a new IP address. No settings are changed."/>
         <Button Content="Create backup" Click="Backup_Click"/>
-        <Button Content="Undo last change" Background="#B26A28" Click="Undo_Click"
+        <Button Content="Undo last change" Style="{StaticResource OrangeButton}" Click="Undo_Click"
           ToolTip="Restores the network settings saved just before your most recent change."/>
-        <Button Content="Full network reset…" Background="#A93232" Click="FullReset_Click"
+        <Button Content="Full network reset…" Style="{StaticResource DangerButton}" Click="FullReset_Click"
           ToolTip="Resets Winsock and TCP/IP. Needs a restart. Use only if your network is broken."/>
         <Button Content="Windows Network Settings" Click="NetworkSettings_Click"/>
        </WrapPanel>
@@ -153,11 +188,11 @@
        <Border Style="{StaticResource Card}" Padding="14,10">
         <StackPanel>
          <TextBlock x:Name="RecentEmpty" Style="{StaticResource Hint}" Margin="0" Text="Nothing yet. Actions you run in this session show up here."/>
-         <ItemsControl x:Name="RecentList" Foreground="#C9D2DE"/>
+         <ItemsControl x:Name="RecentList" Foreground="{DynamicResource TextMain}"/>
         </StackPanel>
        </Border>
       </StackPanel>
-      <TextBox x:Name="OverviewOutput" Style="{StaticResource Output}" Grid.Row="1" Margin="4,0,4,4"/>
+      <local:OutputBox x:Name="OverviewOutput" Grid.Row="1" Margin="4,0,4,4"/>
      </Grid>
     </ScrollViewer>
    </TabItem>
@@ -206,7 +241,7 @@
             Text="Fill in IPv4, IPv6 or both. Whatever you leave empty is not changed. Type plain addresses: no [brackets], no /64, no %zone."/>
          </StackPanel>
          <WrapPanel Margin="0,8,0,0">
-          <Button Content="Apply DNS" Background="#2869B2" Click="ApplyDns_Click"/>
+          <Button Content="Apply DNS" Style="{StaticResource PrimaryButton}" Click="ApplyDns_Click"/>
           <Button Content="Restore automatic DNS" Click="AutoDns_Click"/>
           <Button Content="Show current DNS" Click="ShowDns_Click"/>
          </WrapPanel>
@@ -222,12 +257,12 @@
          <TextBox x:Name="DnsExtra" Text=""/>
          <CheckBox x:Name="DnsIpv6" Content="Also test IPv6 servers (only if your internet supports IPv6)"/>
          <WrapPanel Margin="0,4,0,0">
-          <Button Content="Find fastest DNS" Background="#2E7D5B" Click="BestDns_Click"/>
+          <Button Content="Find fastest DNS" Style="{StaticResource GreenButton}" Click="BestDns_Click"/>
          </WrapPanel>
         </StackPanel>
        </Border>
       </StackPanel>
-      <TextBox x:Name="DnsOutput" Style="{StaticResource Output}" Grid.Row="1" Margin="4,0,4,4"/>
+      <local:OutputBox x:Name="DnsOutput" Grid.Row="1" Margin="4,0,4,4"/>
      </Grid>
     </ScrollViewer>
    </TabItem>
@@ -259,12 +294,12 @@
          </Grid>
          <WrapPanel Margin="0,8,0,0">
           <Button Content="Preview supported changes" Click="PreviewTune_Click"/>
-          <Button Content="Apply selected profile" Background="#2869B2" Click="ApplyTune_Click"/>
+          <Button Content="Apply selected profile" Style="{StaticResource PrimaryButton}" Click="ApplyTune_Click"/>
          </WrapPanel>
         </StackPanel>
        </Border>
       </StackPanel>
-      <TextBox x:Name="TuneOutput" Style="{StaticResource Output}" Grid.Row="1" Margin="4,0,4,4"/>
+      <local:OutputBox x:Name="TuneOutput" Grid.Row="1" Margin="4,0,4,4"/>
      </Grid>
     </ScrollViewer>
    </TabItem>
@@ -283,7 +318,7 @@
          <TextBlock Style="{StaticResource Section}" Text="TCP settings"/>
          <WrapPanel>
           <Button Content="Read current TCP settings" Click="ReadTcp_Click"/>
-          <Button Content="Apply safe defaults" Background="#2869B2" Click="ApplyTcp_Click"/>
+          <Button Content="Apply safe defaults" Style="{StaticResource PrimaryButton}" Click="ApplyTcp_Click"/>
           <Button Content="Restore Windows TCP defaults" Click="ResetTcp_Click"/>
          </WrapPanel>
         </StackPanel>
@@ -304,7 +339,7 @@
         </StackPanel>
        </Border>
       </StackPanel>
-      <TextBox x:Name="TcpOutput" Style="{StaticResource Output}" Grid.Row="1" Margin="4,0,4,4"/>
+      <local:OutputBox x:Name="TcpOutput" Grid.Row="1" Margin="4,0,4,4"/>
      </Grid>
     </ScrollViewer>
    </TabItem>
@@ -323,9 +358,9 @@
          <TextBlock Style="{StaticResource Label}" Text="Host or gateway"/>
          <TextBox x:Name="PingHost" Text="1.1.1.1"/>
          <WrapPanel Margin="0,6,0,0">
-          <Button Content="Run 20-packet test" Background="#2869B2" Click="Ping_Click"/>
+          <Button Content="Run 20-packet test" Style="{StaticResource PrimaryButton}" Click="Ping_Click"/>
           <Button Content="Test default gateway" Click="GatewayPing_Click"/>
-          <Button Content="Test game regions" Background="#2E7D5B" Click="Regions_Click"
+          <Button Content="Test game regions" Style="{StaticResource GreenButton}" Click="Regions_Click"
             ToolTip="Measures the delay to cloud data centers around the world (a guide to which region you reach fastest)."/>
          </WrapPanel>
         </StackPanel>
@@ -334,12 +369,12 @@
         <StackPanel>
          <DockPanel>
           <WrapPanel DockPanel.Dock="Right">
-           <Button x:Name="LiveStartButton" Content="Start live ping" Background="#2869B2" Click="LiveStart_Click"/>
+           <Button x:Name="LiveStartButton" Content="Start live ping" Style="{StaticResource PrimaryButton}" Click="LiveStart_Click"/>
            <Button x:Name="LiveStopButton" Content="Stop" IsEnabled="False" Click="LiveStop_Click"/>
           </WrapPanel>
           <TextBlock Style="{StaticResource Section}" Text="Live ping graph" VerticalAlignment="Center"/>
          </DockPanel>
-         <Border Background="#12171E" BorderBrush="#364252" BorderThickness="1" CornerRadius="4" Margin="4,4,4,0" Height="140">
+         <Border Background="{DynamicResource Input}" BorderBrush="{DynamicResource Border}" BorderThickness="1" CornerRadius="8" Margin="4,4,4,0" Height="140">
           <Canvas x:Name="PingCanvas" ClipToBounds="True"/>
          </Border>
          <TextBlock x:Name="LiveStats" Style="{StaticResource Hint}" Margin="6,6,4,0"
@@ -347,7 +382,7 @@
         </StackPanel>
        </Border>
       </StackPanel>
-      <TextBox x:Name="DiagOutput" Style="{StaticResource Output}" Grid.Row="1" Margin="4,0,4,4"/>
+      <local:OutputBox x:Name="DiagOutput" Grid.Row="1" Margin="4,0,4,4"/>
      </Grid>
     </ScrollViewer>
    </TabItem>
@@ -364,8 +399,8 @@
        <Border Style="{StaticResource Card}">
         <StackPanel>
          <WrapPanel>
-          <Button Content="Create backup now" Background="#2869B2" Click="Backup_Click"/>
-          <Button Content="Undo last change" Background="#B26A28" Click="Undo_Click"/>
+          <Button Content="Create backup now" Style="{StaticResource PrimaryButton}" Click="Backup_Click"/>
+          <Button Content="Undo last change" Style="{StaticResource OrangeButton}" Click="Undo_Click"/>
           <Button Content="Restore backup file…" Click="Restore_Click"/>
          </WrapPanel>
          <WrapPanel Margin="0,4,0,0">
@@ -375,7 +410,7 @@
         </StackPanel>
        </Border>
       </StackPanel>
-      <TextBox x:Name="BackupOutput" Style="{StaticResource Output}" Grid.Row="1" Margin="4,0,4,4"/>
+      <local:OutputBox x:Name="BackupOutput" Grid.Row="1" Margin="4,0,4,4"/>
      </Grid>
     </ScrollViewer>
    </TabItem>
@@ -385,7 +420,29 @@
     <ScrollViewer VerticalScrollBarVisibility="Auto">
      <StackPanel Margin="0,0,10,0">
       <TextBlock Style="{StaticResource PageTitle}" Text="Settings"/>
-      <TextBlock Style="{StaticResource Hint}" Text="NETFORGE remembers your window size and your last choices on this PC."/>
+      <TextBlock Style="{StaticResource Hint}" Text="NETFORGE remembers your window size, your dark or light choice and your last choices on this PC."/>
+
+      <Border Style="{StaticResource Card}">
+       <StackPanel>
+        <TextBlock Style="{StaticResource Section}" Text="Appearance"/>
+        <TextBlock Style="{StaticResource Label}" Text="Theme"/>
+        <ComboBox x:Name="ThemeBox" Width="140" HorizontalAlignment="Left" SelectionChanged="ThemeBox_Changed">
+         <ComboBoxItem Content="Dark"/>
+         <ComboBoxItem Content="Light"/>
+        </ComboBox>
+       </StackPanel>
+      </Border>
+
+      <Border Style="{StaticResource Card}">
+       <StackPanel>
+        <TextBlock Style="{StaticResource Section}" Text="Overview auto refresh"/>
+        <TextBlock Style="{StaticResource Hint}" Margin="4,2,0,6" Text="Switch auto refresh on or off with the check box on the Overview page. Here you choose how often it runs."/>
+        <TextBlock Style="{StaticResource Label}" Text="Seconds between refreshes (2 to 3600), then press Enter"/>
+        <TextBox x:Name="RefreshSecondsBox" Width="140" HorizontalAlignment="Left" MaxLength="4"
+          KeyDown="RefreshSeconds_KeyDown" LostFocus="RefreshSeconds_LostFocus"/>
+        <TextBlock x:Name="RefreshSecondsNote" Style="{StaticResource Hint}" Margin="4,4,0,0" Text=""/>
+       </StackPanel>
+      </Border>
 
       <Border Style="{StaticResource Card}">
        <StackPanel>
@@ -426,7 +483,7 @@
        <StackPanel>
         <TextBlock Style="{StaticResource Section}" Text="About"/>
         <TextBlock Style="{StaticResource Hint}" Margin="4,4,0,0"
-          Text="NETFORGE 1.2.3. It does not run in the background and has no tray icon, startup task, service or telemetry. Closing the window exits the app. DNS can change how fast names are looked up, but it does not directly lower game-server ping."/>
+          Text="NETFORGE 1.2.4. It does not run in the background and has no tray icon, startup task, service or telemetry. Closing the window exits the app. DNS can change how fast names are looked up, but it does not directly lower game-server ping."/>
        </StackPanel>
       </Border>
      </StackPanel>
@@ -436,9 +493,9 @@
   </Grid>
 
   <!-- ============================== Footer ============================== -->
-  <Border Grid.Row="1" Background="#14181E" BorderBrush="#232B36" BorderThickness="0,1,0,0" Padding="16,6">
+  <Border Grid.Row="1" Background="{DynamicResource Sidebar}" BorderBrush="{DynamicResource Border}" BorderThickness="0,1,0,0" Padding="16,6">
    <DockPanel>
-    <TextBlock Text="Local only  •  No telemetry  •  No background tasks" Foreground="#738092" FontSize="11"/>
+    <TextBlock Text="Local only  •  No telemetry  •  No background tasks" Foreground="{DynamicResource TextFaint}" FontSize="11"/>
    </DockPanel>
   </Border>
  </Grid>
