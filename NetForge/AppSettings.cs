@@ -23,11 +23,14 @@ public class AppSettings
     public string? CustomSecondary6 { get; set; }
     public string? OverviewPingTarget { get; set; }
     public bool AutoRefresh { get; set; } = true;
+    public int RefreshSeconds { get; set; } = 10;   // Overview auto-refresh interval, 2 to 3600
+    public bool HideIps { get; set; }               // mask IP addresses on the Overview
     public string? ExtraDnsServers { get; set; }
     public string? PingHost { get; set; }
     public bool UseDoh { get; set; }
     public bool TestIpv6 { get; set; }
     public int KeepBackups { get; set; } = 30;
+    public string Theme { get; set; } = "Dark";   // "Dark" or "Light"
 
     private static string FilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NETFORGE", "settings.json");
