@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>NETFORGE</AssemblyName>
     <RootNamespace>NETFORGE</RootNamespace>
-    <Version>1.2.3</Version>
+    <Version>1.2.4</Version>
     <Product>NETFORGE</Product>
     <Description>NETFORGE network control center</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -18,5 +18,7 @@
   <ItemGroup>
     <!-- Embedded so the window title bar / taskbar can show it too -->
     <Resource Include="netforge_app.ico" />
+    <!-- Fonts embedded in the exe (put the .ttf files in the Fonts folder). No files = built-in fonts are used. -->
+    <Resource Include="Fonts\*.ttf" />
   </ItemGroup>
 </Project>
