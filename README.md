@@ -3,17 +3,35 @@
 Minimal, portable Windows network utility with a dark and a light theme. Built with native WPF/.NET 8; no Electron, browser runtime, Python, tray icon, startup task, service, telemetry, scheduled task, or background monitor.
 
 ## Download
-Go to the [**Releases**](../../releases/latest) page, download `NETFORGE-vX.Y.Z-win-x64.zip`, unzip it and run `NETFORGE.exe`. Nothing needs to be installed: the EXE includes .NET.
+The newest version is always on the [**Releases page**](https://github.com/dev-fahim-code/NETFORGE/releases/latest). Download `NETFORGE-v1.2.4-win-x64.zip` (the number in the file name is the version), unzip it and run `NETFORGE.exe`. Nothing needs to be installed: the EXE includes .NET.
 
 Works on **Windows 10 (version 1607 or newer) and Windows 11**, 64-bit.
 
-The EXE is not code-signed, so Windows SmartScreen may say "Unknown publisher" (More info > Run anyway). Some antivirus programs can also flag unsigned tools like this one by mistake. To check that your download is genuine, compare its SHA-256 with `SHA256SUMS.txt` on the release page:
+The EXE is not code-signed, so Windows SmartScreen may say "Unknown publisher" (More info > Run anyway). Some antivirus programs can also flag unsigned tools like this one by mistake. To check that your download is genuine, compare its SHA-256 with `SHA256SUMS.txt` on the release page. Open PowerShell in the folder where you saved the zip and run (use the file name of the version you downloaded):
 
 ```powershell
-Get-FileHash .\NETFORGE-vX.Y.Z-win-x64.zip -Algorithm SHA256
+Get-FileHash .\NETFORGE-v1.2.4-win-x64.zip -Algorithm SHA256
 ```
 
+Not sure of the file name? This checks whichever NETFORGE zip is in the folder:
+
+```powershell
+Get-FileHash .\NETFORGE-v*-win-x64.zip -Algorithm SHA256
+```
+
+The long code it prints must match the line for that zip in `SHA256SUMS.txt`.
+
 You can also read the source here and build it yourself (see below).
+
+## Updating
+NETFORGE does not check for updates by itself (it makes no web requests), so look for new versions yourself:
+
+1. Your current version is shown in the window title and under **Settings > About**.
+2. Open the [**Releases page**](https://github.com/dev-fahim-code/NETFORGE/releases/latest). If the number there is higher than yours, there is a new release. `CHANGELOG.md` lists what changed.
+3. Download the new zip, close NETFORGE, and replace your old `NETFORGE.exe` with the new one. If you used `install.ps1`, close NETFORGE and run it again from the new folder.
+4. Your settings, backups and log stay in `%LOCALAPPDATA%\NETFORGE`, so nothing is lost.
+
+To get an email when a new release is published, open the repository on GitHub and choose **Watch > Custom > Releases**.
 
 ## Modules
 - **Overview:** status, an **interactive network map** (This PC > adapters > router > Internet / DNS, with live latency and moving traffic dots), every connected adapter (Ethernet and Wi-Fi), a changeable ping target and **DNS latency** (auto refresh, interval set in Settings), IP / gateway / IPv4 and IPv6 DNS servers per adapter with **Copy** buttons and a **Hide IP details** switch, recent operations. Quick actions: flush DNS, create backup, **Undo last change**, renew connection, full network reset.
@@ -51,7 +69,7 @@ Output: `dist\NETFORGE.exe`. The EXE includes the .NET runtime, so it runs witho
 NETFORGE starts as administrator: Windows shows one UAC prompt when you open it, and after that changes need no further prompts. Declining the prompt simply means the app does not start. (To start without administrator rights, set `requestedExecutionLevel` to `asInvoker` in `NetForge\app.manifest` and rebuild; then each change asks for permission, and the sidebar has a **Restart as administrator** button.)
 
 ## Where files are kept (`%LOCALAPPDATA%\NETFORGE`)
-- `Backups\` - `NETFORGE_netsh_*.txt` (network configuration) and `NETFORGE_adapter_properties_*.csv` (driver settings). The newest 30 are kept automatically.
+- `Backups\` - `NETFORGE_netsh_*.txt` (network configuration) and `NETFORGE_adapter_properties_*.csv` (driver settings). By default the newest 30 are kept; change this in Settings (10, 30, 50 or 100).
 - `Logs\netforge.log` - what NETFORGE did and any errors (useful when reporting a bug).
 - `settings.json` - window size/position and your last choices.
 
@@ -73,6 +91,7 @@ Before every change NETFORGE saves a backup. **Undo last change** restores the n
 - Every apply action asks for confirmation.
 - DNS, adapter, TCP, MTU, reset and restore actions create a backup first, inside the same elevated step.
 - The elevated script is verified by SHA-256 before it runs, so it cannot be swapped after creation.
+- Restore and Undo check the backup file first and refuse one that contains anything other than network interface settings. A refused file changes nothing.
 - No automatic tuning on launch. No background activity after closing the window. No telemetry. No automatic updates.
 
 ## Report a bug
