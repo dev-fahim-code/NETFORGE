@@ -1,30 +1,30 @@
-# NETFORGE 1.2.3
+# NETFORGE 1.2.4
 
-Minimal dark, portable Windows network utility. Built with native WPF/.NET 8; no Electron, browser runtime, Python, tray icon, startup task, service, telemetry, scheduled task, or background monitor.
+Minimal, portable Windows network utility with a dark and a light theme. Built with native WPF/.NET 8; no Electron, browser runtime, Python, tray icon, startup task, service, telemetry, scheduled task, or background monitor.
 
 ## Download
-Go to the [**Releases**](../../releases/latest) page, download `NETFORGE-v1.2.3-win-x64.zip`, unzip it and run `NETFORGE.exe`. Nothing needs to be installed: the EXE includes .NET.
+Go to the [**Releases**](../../releases/latest) page, download `NETFORGE-vX.Y.Z-win-x64.zip`, unzip it and run `NETFORGE.exe`. Nothing needs to be installed: the EXE includes .NET.
 
 Works on **Windows 10 (version 1607 or newer) and Windows 11**, 64-bit.
 
 The EXE is not code-signed, so Windows SmartScreen may say "Unknown publisher" (More info > Run anyway). Some antivirus programs can also flag unsigned tools like this one by mistake. To check that your download is genuine, compare its SHA-256 with `SHA256SUMS.txt` on the release page:
 
 ```powershell
-Get-FileHash .\NETFORGE-v1.2.3-win-x64.zip -Algorithm SHA256
+Get-FileHash .\NETFORGE-vX.Y.Z-win-x64.zip -Algorithm SHA256
 ```
 
 You can also read the source here and build it yourself (see below).
 
 ## Modules
-- **Overview:** status, every connected adapter (Ethernet and Wi-Fi), a changeable ping target and **DNS latency** (auto-refresh every 10 s), IP / gateway / IPv4 and IPv6 DNS servers per adapter, recent operations. Quick actions: flush DNS, create backup, **Undo last change**, renew connection, full network reset.
+- **Overview:** status, an **interactive network map** (This PC > adapters > router > Internet / DNS, with live latency and moving traffic dots), every connected adapter (Ethernet and Wi-Fi), a changeable ping target and **DNS latency** (auto refresh, interval set in Settings), IP / gateway / IPv4 and IPv6 DNS servers per adapter with **Copy** buttons and a **Hide IP details** switch, recent operations. Quick actions: flush DNS, create backup, **Undo last change**, renew connection, full network reset.
 - **DNS Manager:** DHCP reset, 15 built-in providers with a "Best for" note (Cloudflare, Google, Control D, DNS.SB, NextDNS, Quad9, OpenDNS, DNS4EU, AdGuard, CleanBrowsing and filtered variants), custom IPv4 and IPv6 DNS, optional **encrypted DNS (DoH, Windows 11)**, current DNS view, and **Find fastest DNS** (real lookups + ping; add your own servers; optional IPv6).
 - **Adapter Tuning:** conservative Ethernet and Wi-Fi profiles. Preview shows current -> new values and a summary before anything changes.
 - **TCP / MTU:** read TCP settings, safe baseline, restore Windows defaults, optional IPv4 MTU.
 - **Diagnostics:** 20-packet ping, gateway test, **live ping graph** (lag spikes, loss, jitter), **game region test** (delay to data centers worldwide).
 - **Backup & Restore:** automatic backups, Undo, restore a chosen file, delete old backups.
-- **Settings:** how many backups to keep, open log / backup / data folder, reset saved settings.
+- **Settings:** **Dark / Light theme**, auto refresh interval, how many backups to keep, open log / backup / data folder, reset saved settings.
 
-Every output box has **Copy output / Save output / Clear** buttons.
+Every output box is colour-coded (green = done, amber = note, red = error) with a result banner, and has **Copy / Save... / Clear** buttons above it. **Save...** writes a colour HTML report or a plain text file.
 
 ## Build requirements
 - Windows 10/11
