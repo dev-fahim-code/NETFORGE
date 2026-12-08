@@ -15,6 +15,9 @@ Changed
 - The window opens a little larger (1180 x 760) and always fits inside the usable screen.
 - The Overview refreshes when you come back to the window or to the Overview page if its data is more than 10 seconds old.
 - The Overview output box scrolls into view when you run a quick action.
+- Restoring a backup (Restore backup file and Undo last change) now checks the file first. A netsh backup is only accepted when it contains plain network interface settings, and the adapter settings file must have the exact columns NETFORGE writes. A file that was edited or does not look like a NETFORGE backup is refused before the Windows prompt and nothing is changed.
+- README: a new Updating section (where to find the newest release and how to update) and a SHA-256 check command with the real file name.
+- The privacy notes and README now say the auto refresh interval and the number of kept backups can be changed in Settings.
 
 ## 1.2.3
 New
