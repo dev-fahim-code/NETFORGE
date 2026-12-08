@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.2.4
+New
+- **Interactive network map** on the Overview: This PC, your adapters, the router, the Internet and your DNS server as connected circles. Lines turn green, amber or red with the connection state, moving dots show traffic, and the ping and DNS times sit on the lines. Hover a circle for details, click to pin them, drag to rearrange, double-click to reset.
+- **Light theme.** Settings > Appearance switches between Dark and Light; the title bar, dropdowns, graph and map follow. Your choice is remembered.
+- **Colour-coded output boxes** on every page: green for done, amber for notes, red for errors, with a result banner when an action finishes. DNS and game-region tests show a ranking with a bar for each server or region and the best one starred.
+- **Save output as an HTML report** (colour, uses the current theme) or a plain text file. Copy / Save / Clear now sit in a header above each output box.
+- **Hide IP details** switch on the Overview masks IP addresses, gateways and DNS servers (handy for screenshots). The new **Copy** button beside each value still copies the real one.
+- **Refresh status** button on the Overview, and the auto refresh interval can now be set in Settings (2 to 3600 seconds).
+- **Optional embedded fonts:** put Inter and JetBrains Mono `.ttf` files in a `Fonts` folder next to the project and they are built into the EXE. Without them NETFORGE uses Segoe UI and Cascadia Mono / Consolas, so nothing breaks.
+
+Changed
+- New look: the logo in the sidebar, icons beside each page name, a slimmer sidebar, rounded cards, themed scroll bars and larger Overview values.
+- The window opens a little larger (1180 x 760) and always fits inside the usable screen.
+- The Overview refreshes when you come back to the window or to the Overview page if its data is more than 10 seconds old.
+- The Overview output box scrolls into view when you run a quick action.
+
 ## 1.2.3
 New
 - **Overview shows every connected adapter.** With Ethernet and Wi-Fi both on, both get a card (IP, gateway, link speed, DNS servers). The adapter that carries your internet is marked INTERNET. Virtual / VPN adapters are listed in one line underneath.
