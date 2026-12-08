@@ -5,12 +5,14 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 
@@ -30,6 +32,12 @@ public partial class MainWindow : Window
     private string _pingTarget = DefaultPingTarget;
     private readonly DispatcherTimer _autoTimer = new() { Interval = TimeSpan.FromSeconds(10) };
 
+    // what the network map shows (filled by the refresh)
+    private List<AdapterDetail> _lastDetails = [];
+    private long? _lastPingMs;
+    private double? _lastDnsMs;
+    private string? _lastDnsServer;
+
     // live ping state
     private const int MaxGraphSamples = 90;
     private CancellationTokenSource? _liveCts;
@@ -40,14 +48,17 @@ public partial class MainWindow : Window
     private long? _lastRtt;
     private int _jitterCount;
 
-    private static readonly Brush LineBrush = new SolidColorBrush(Color.FromRgb(0x65, 0xA8, 0xFF));
-    private static readonly Brush LossBrush = new SolidColorBrush(Color.FromRgb(0xE5, 0x57, 0x57));
-    private static readonly Brush GridBrush = new SolidColorBrush(Color.FromRgb(0x2A, 0x33, 0x40));
-    private static readonly Brush LabelBrush = new SolidColorBrush(Color.FromRgb(0x73, 0x80, 0x92));
+    // Colours come from the current theme (AppTheme.cs), so they are looked up each time they are used.
+    private static Brush LineBrush => AppTheme.Brush("Accent");
+    private static Brush LossBrush => AppTheme.Brush("Bad");
+    private static Brush GridBrush => AppTheme.Brush("Border");
+    private static Brush LabelBrush => AppTheme.Brush("TextFaint");
 
     public MainWindow()
     {
         InitializeComponent();
+        FontFamily = AppFonts.Ui;                 // embedded font (falls back to Segoe UI)
+        LogoImage.Source = LoadLogo();
         ApplyWindowSettings();
 
         AdminStatus.Text = NetOps.IsAdmin() ? "Administrator mode · no UAC prompts" : "Standard mode · UAC prompt on apply";
@@ -88,29 +99,29 @@ public partial class MainWindow : Window
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
-        ApplyDarkTitleBar();
+        ApplyTitleBar(AppTheme.IsDark);
     }
 
-    /// <summary>Makes the Windows title bar dark so it matches the app (Windows 10 20H1+ and Windows 11).</summary>
-    private void ApplyDarkTitleBar()
+    /// <summary>Makes the Windows title bar match the theme (dark or light). Windows 10 20H1+ and Windows 11.</summary>
+    private void ApplyTitleBar(bool dark)
     {
         try
         {
             IntPtr hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
-            int on = 1;
+            int on = dark ? 1 : 0;
             // 20 = dark mode (Windows 10 2004+ / 11); 19 = the same switch on older Windows 10 builds.
             if (DwmSetWindowAttribute(hwnd, 20, ref on, sizeof(int)) != 0)
                 DwmSetWindowAttribute(hwnd, 19, ref on, sizeof(int));
 
             // Windows 11 only (ignored on Windows 10): exact colors, written as 0x00BBGGRR.
-            int caption = 0x00161210; // #101216, same as the window background
-            int text = 0x00F8F3F0;    // #F0F3F8
-            int border = 0x00483A30;  // #303A48
+            int caption = dark ? 0x00140E0B : 0x00F9F3F1; // dark #0B0E14, light #F1F3F9 (same as the window background)
+            int text = dark ? 0x00F7F0ED : 0x002B1A15;    // dark #EDF0F7, light #151A2B
+            int border = dark ? 0x003F2C25 : 0x00F0E6E2;  // dark #252C3F, light #E2E6F0
             DwmSetWindowAttribute(hwnd, 35, ref caption, sizeof(int));
             DwmSetWindowAttribute(hwnd, 36, ref text, sizeof(int));
             DwmSetWindowAttribute(hwnd, 34, ref border, sizeof(int));
         }
-        catch (Exception ex) { AppLog.Error("Dark title bar: " + ex.Message); }
+        catch (Exception ex) { AppLog.Error("Title bar: " + ex.Message); }
     }
 
     private void ApplyWindowSettings()
@@ -159,6 +170,12 @@ public partial class MainWindow : Window
         _pingTarget = NetOps.ValidHost(savedPing) ? savedPing : DefaultPingTarget;
         PingTargetBox.Text = _pingTarget;
         AutoRefresh.IsChecked = _settings.AutoRefresh;
+        int secs = Math.Clamp(_settings.RefreshSeconds, 2, 3600);
+        _settings.RefreshSeconds = secs;
+        RefreshSecondsBox.Text = secs.ToString();
+        _autoTimer.Interval = TimeSpan.FromSeconds(secs);
+        HideIps.IsChecked = _settings.HideIps;
+        ThemeBox.SelectedIndex = AppTheme.IsDark ? 0 : 1;
 
         int tab = _settings.SelectedTab;
         NavList.SelectedIndex = tab >= 0 && tab < NavList.Items.Count ? tab : 0;
@@ -178,6 +195,7 @@ public partial class MainWindow : Window
             _settings.WindowTop = b.Top;
             _settings.Maximized = WindowState == WindowState.Maximized;
             _settings.SelectedTab = MainTabs.SelectedIndex;
+            _settings.Theme = AppTheme.IsDark ? "Dark" : "Light";
             _settings.DnsAdapter = DnsAdapter.SelectedItem as string ?? _settings.DnsAdapter;
             _settings.TuneAdapter = TuneAdapter.SelectedItem as string ?? _settings.TuneAdapter;
             _settings.MtuAdapter = MtuAdapter.SelectedItem as string ?? _settings.MtuAdapter;
@@ -188,6 +206,7 @@ public partial class MainWindow : Window
             _settings.CustomSecondary6 = DnsSecondary6.Text;
             _settings.OverviewPingTarget = _pingTarget;
             _settings.AutoRefresh = AutoRefresh.IsChecked == true;
+            _settings.HideIps = HideIps.IsChecked == true;
             _settings.ExtraDnsServers = DnsExtra.Text;
             _settings.PingHost = PingHost.Text;
             _settings.UseDoh = DnsDoh.IsChecked == true;
@@ -195,6 +214,93 @@ public partial class MainWindow : Window
             _settings.Save();
         }
         catch (Exception ex) { AppLog.Error("SaveSettings: " + ex.Message); }
+    }
+
+    // ------------------------------------------------------------------ theme
+
+    private void ThemeBox_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded || ThemeBox.SelectedIndex < 0) return;   // fires while the window is loading
+        bool dark = ThemeBox.SelectedIndex == 0;
+        if (dark == AppTheme.IsDark) return;
+        AppTheme.Apply(dark);
+        ApplyTitleBar(dark);
+        DrawGraph();
+        Topology.InvalidateVisual();
+        _ = RefreshAllAsync(quiet: true);   // re-colours the status and latency values
+    }
+
+    /// <summary>The logo for the sidebar: the largest picture inside netforge_app.ico.</summary>
+    private static ImageSource? LoadLogo()
+    {
+        try
+        {
+            var dec = BitmapDecoder.Create(new Uri("pack://application:,,,/netforge_app.ico"),
+                BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+            return dec.Frames.OrderByDescending(f => f.PixelWidth).First();
+        }
+        catch (Exception ex) { AppLog.Error("Logo: " + ex.Message); return null; }
+    }
+
+    // ------------------------------------------------------------------ hide / copy IP details
+
+    private static readonly Regex Ip4Rx = new(@"\d{1,3}(\.\d{1,3}){3}", RegexOptions.Compiled);
+    private static readonly Regex Ip6Rx = new(@"[0-9A-Fa-f]{0,4}(:[0-9A-Fa-f]{0,4}){2,}", RegexOptions.Compiled);
+
+    private static string MaskText(string s) => Ip6Rx.Replace(Ip4Rx.Replace(s, "•••.•••.•••.•••"), "••••:••••:••••");
+
+    private static AdapterDetail MaskDetail(AdapterDetail d) =>
+        d with { Ip = MaskText(d.Ip), Gateway = MaskText(d.Gateway), Dns4 = MaskText(d.Dns4), Dns6 = MaskText(d.Dns6) };
+
+    private void HideIps_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        ShowAdapters(_lastDetails);
+        RebuildTopology();
+    }
+
+    /// <summary>Copies the REAL value of one field (even while the screen shows it hidden).</summary>
+    private async void CopyField_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: AdapterDetail item, Tag: string field } button) return;
+        var d = _lastDetails.FirstOrDefault(x => x.Name == item.Name) ?? item;
+        string text = field switch { "ip" => d.Ip, "gw" => d.Gateway, "dns4" => d.Dns4, _ => d.Dns6 };
+        try
+        {
+            Clipboard.SetText(text);
+            button.Content = "Copied ✔";
+            await Task.Delay(1200);
+            button.Content = "Copy";
+        }
+        catch (Exception ex) { MessageBox.Show("Could not copy: " + ex.Message, "NETFORGE"); }
+    }
+
+    // ------------------------------------------------------------------ auto refresh interval (Settings)
+
+    private void RefreshSeconds_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        ApplyRefreshSeconds();
+        e.Handled = true;
+    }
+
+    private void RefreshSeconds_LostFocus(object sender, RoutedEventArgs e) => ApplyRefreshSeconds();
+
+    private void ApplyRefreshSeconds()
+    {
+        if (!int.TryParse(RefreshSecondsBox.Text.Trim(), out int secs) || secs < 2 || secs > 3600)
+        {
+            RefreshSecondsNote.Text = "Enter a whole number from 2 to 3600.";
+            RefreshSecondsNote.Foreground = ErrorText;
+            return;
+        }
+        RefreshSecondsBox.Text = secs.ToString();
+        RefreshSecondsNote.Text = $"Auto refresh runs every {secs} s.";
+        RefreshSecondsNote.Foreground = MutedText;
+        if (secs == _settings.RefreshSeconds) return;
+        _settings.RefreshSeconds = secs;
+        _autoTimer.Interval = TimeSpan.FromSeconds(secs);
+        _settings.Save();
     }
 
     // ------------------------------------------------------------------ helpers
@@ -218,6 +324,7 @@ public partial class MainWindow : Window
             });
             if (gen != _refreshGen) return;
             _adapters = snap.List;
+            _lastDetails = snap.Details;
             var primary = snap.Primary;
             ShowAdapters(snap.Details);
             if (!quiet)
@@ -241,6 +348,7 @@ public partial class MainWindow : Window
             bool dnsOk = await dnsTask;
             if (gen != _refreshGen) return;
             ShowStatus(primary, pingOk, dnsOk);
+            RebuildTopology();
             LastUpdated.Text = $"Updated {DateTime.Now:HH:mm:ss}";
         }
         catch (Exception ex)
@@ -249,7 +357,7 @@ public partial class MainWindow : Window
             if (gen == _refreshGen)
             {
                 StatusValue.Text = "Could not read network";
-                StatusValue.Foreground = new SolidColorBrush(Color.FromRgb(0xE5, 0x57, 0x57));
+                StatusValue.Foreground = AppTheme.Brush("Bad");
             }
         }
         finally { _refreshesInFlight--; }
@@ -260,8 +368,9 @@ public partial class MainWindow : Window
     {
         var real = details.Where(d => !d.IsVirtual).ToList();
         var virt = details.Where(d => d.IsVirtual).ToList();
-        if (!(AdapterList.ItemsSource is List<AdapterDetail> shownNow && shownNow.SequenceEqual(real)))   // unchanged: no rebuild, no flicker
-            AdapterList.ItemsSource = real;
+        var view = HideIps.IsChecked == true ? real.Select(MaskDetail).ToList() : real;
+        if (!(AdapterList.ItemsSource is List<AdapterDetail> shownNow && shownNow.SequenceEqual(view)))   // unchanged: no rebuild, no flicker
+            AdapterList.ItemsSource = view;
         AdapterEmpty.Visibility = real.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         VirtualNote.Text = "Also connected (virtual / VPN): " + string.Join(", ", virt.Select(v => v.Name));
@@ -277,15 +386,109 @@ public partial class MainWindow : Window
     /// <summary>Status needs more than "has a gateway": a router with no internet behind it is not "Connected".</summary>
     private void ShowStatus(AdapterInfo? primary, bool pingOk, bool dnsOk)
     {
-        Color green = Color.FromRgb(0x5C, 0xCB, 0x8A), amber = Color.FromRgb(0xE3, 0xB3, 0x4B), red = Color.FromRgb(0xE5, 0x57, 0x57);
+        SolidColorBrush green = AppTheme.Brush("Good"), amber = AppTheme.Brush("Warn"), red = AppTheme.Brush("Bad");
         string pingNote = _pingTarget == DefaultPingTarget ? "Connected · ping blocked" : "Connected · ping target silent";
-        (string text, Color color) = primary == null ? ("Not connected", red)
+        (string text, Brush color) = primary == null ? ("Not connected", red)
             : primary.Gateway == null ? ("No gateway", red)
             : pingOk ? ("Connected", green)
             : dnsOk ? (pingNote, amber)   // some networks drop ICMP but the internet works
             : ("No internet", red);
         StatusValue.Text = text;
-        StatusValue.Foreground = new SolidColorBrush(color);
+        StatusValue.Foreground = color;
+    }
+
+    // ------------------------------------------------------------------ network map
+
+    /// <summary>Turns the last readings (adapters, ping, DNS latency) into circles and lines for the Overview map.</summary>
+    private void RebuildTopology()
+    {
+        var real = _lastDetails.Where(d => !d.IsVirtual).ToList();
+        var shown = (real.Count > 0 ? real : _lastDetails).Take(3).ToList();
+        var prim = shown.FirstOrDefault(d => d.IsPrimary) ?? shown.FirstOrDefault();
+        bool pingOk = _lastPingMs.HasValue, dnsOk = _lastDnsMs.HasValue;
+        NodeState inet = shown.Count == 0 ? NodeState.Bad : pingOk ? NodeState.Ok : dnsOk ? NodeState.Warn : NodeState.Bad;
+        NodeState dnsState = dnsOk ? NodeState.Ok : NodeState.Bad;
+
+        var nodes = new List<TopoNode>();
+        var edges = new List<TopoEdge>();
+
+        nodes.Add(new TopoNode
+        {
+            Id = "pc", Kind = NodeKind.Pc, Title = "This PC", Sub = Environment.MachineName,
+            State = shown.Count > 0 ? NodeState.Ok : NodeState.Bad,
+            Lines = [$"Computer: {Environment.MachineName}", $"Active adapters: {shown.Count}",
+                     NetOps.IsAdmin() ? "Running as administrator" : "Standard mode"]
+        });
+
+        foreach (var d in shown)
+        {
+            bool isPrim = ReferenceEquals(d, prim);
+            bool wifi = _adapters.FirstOrDefault(a => a.Name == d.Name)?.IsWireless == true;
+            nodes.Add(new TopoNode
+            {
+                Id = "ad:" + d.Name, Kind = NodeKind.Adapter, Wireless = wifi, Title = d.Name, Sub = d.Ip,
+                State = isPrim ? NodeState.Ok : NodeState.Idle,
+                Lines = [d.Subtitle, "IPv4: " + d.Ip, "Gateway: " + d.Gateway, "Speed: " + d.Speed,
+                         "DNS IPv4: " + d.Dns4, "DNS IPv6: " + d.Dns6,
+                         isPrim ? "Carries your internet" : "Connected, not used for internet"]
+            });
+            edges.Add(new TopoEdge { From = "pc", To = "ad:" + d.Name, State = isPrim ? NodeState.Ok : NodeState.Idle, Active = isPrim });
+        }
+
+        // One router circle per distinct gateway address.
+        var gws = new Dictionary<string, TopoNode>();
+        foreach (var d in shown)
+        {
+            if (d.Gateway == "Not detected") continue;
+            bool isPrim = ReferenceEquals(d, prim);
+            if (!gws.TryGetValue(d.Gateway, out var gw))
+            {
+                gw = new TopoNode
+                {
+                    Id = "gw:" + d.Gateway, Kind = NodeKind.Router, Title = "Router", Sub = d.Gateway,
+                    State = isPrim ? NodeState.Ok : NodeState.Idle, Lines = ["Gateway: " + d.Gateway]
+                };
+                gws[d.Gateway] = gw;
+                nodes.Add(gw);
+            }
+            else if (isPrim) gw.State = NodeState.Ok;
+            edges.Add(new TopoEdge { From = "ad:" + d.Name, To = gw.Id, State = isPrim ? NodeState.Ok : NodeState.Idle, Active = isPrim });
+        }
+
+        nodes.Add(new TopoNode
+        {
+            Id = "inet", Kind = NodeKind.Internet, Title = "Internet",
+            Sub = pingOk ? $"{_lastPingMs} ms" : shown.Count == 0 ? "offline" : "no reply",
+            State = inet,
+            Lines = ["Ping target: " + _pingTarget,
+                     pingOk ? $"Round trip: {_lastPingMs} ms" : "No ping reply (some networks block ping)"]
+        });
+        foreach (var gw in gws.Values)
+        {
+            bool main = gw.State == NodeState.Ok;
+            edges.Add(new TopoEdge
+            {
+                From = gw.Id, To = "inet", State = main ? inet : NodeState.Idle, Active = main,
+                Label = main && pingOk ? $"{_lastPingMs} ms" : null
+            });
+        }
+        if (gws.Count == 0)   // nothing to route through: show a broken line instead
+            edges.Add(new TopoEdge { From = prim != null ? "ad:" + prim.Name : "pc", To = "inet", State = NodeState.Bad, Active = false });
+
+        if (!string.IsNullOrWhiteSpace(_lastDnsServer))
+        {
+            nodes.Add(new TopoNode
+            {
+                Id = "dns", Kind = NodeKind.Dns, Title = "DNS", Sub = _lastDnsServer, State = dnsState,
+                Lines = ["Server: " + _lastDnsServer, dnsOk ? $"Lookup time: {_lastDnsMs!.Value:0} ms" : "No answer from this server"]
+            });
+            string from = prim == null ? "pc" : gws.TryGetValue(prim.Gateway, out var pg) ? pg.Id : "ad:" + prim.Name;
+            edges.Add(new TopoEdge { From = from, To = "dns", State = dnsState, Active = true, Label = dnsOk ? $"{_lastDnsMs!.Value:0} ms" : null });
+        }
+
+        if (HideIps.IsChecked == true)
+            foreach (var n in nodes) { n.Sub = MaskText(n.Sub); n.Lines = n.Lines.Select(MaskText).ToArray(); }
+        Topology.SetData(nodes, edges);
     }
 
     /// <summary>Re-reads the Overview when it is on screen and its data is over 10 seconds old.</summary>
@@ -308,12 +511,12 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Green = fast, amber = okay, red = slow.</summary>
-    private static Brush LatencyBrush(double ms) => new SolidColorBrush(
-        ms <= 40 ? Color.FromRgb(0x5C, 0xCB, 0x8A) : ms <= 100 ? Color.FromRgb(0xE3, 0xB3, 0x4B) : Color.FromRgb(0xE5, 0x57, 0x57));
+    private static Brush LatencyBrush(double ms) =>
+        AppTheme.Brush(ms <= 40 ? "Good" : ms <= 100 ? "Warn" : "Bad");
 
-    private static readonly Brush NeutralText = new SolidColorBrush(Color.FromRgb(0xF0, 0xF3, 0xF8));
-    private static readonly Brush MutedText = new SolidColorBrush(Color.FromRgb(0x9A, 0xA6, 0xB5));
-    private static readonly Brush ErrorText = new SolidColorBrush(Color.FromRgb(0xE5, 0x57, 0x57));
+    private static Brush NeutralText => AppTheme.Brush("TextMain");
+    private static Brush MutedText => AppTheme.Brush("TextMuted");
+    private static Brush ErrorText => AppTheme.Brush("Bad");
 
     private async Task<bool> UpdateLatencyAsync(int gen, bool quiet = false)
     {
@@ -325,6 +528,7 @@ public partial class MainWindow : Window
         }
         long? ms = await NetOps.QuickPingAsync(target);
         if (gen != _refreshGen || target != _pingTarget) return ms.HasValue;   // a newer refresh (or another target) owns the card now
+        _lastPingMs = ms;
         if (ms is long v)
         {
             LatencyValue.Text = $"{v} ms";
@@ -364,7 +568,11 @@ public partial class MainWindow : Window
         _pingTarget = host;
         _settings.OverviewPingTarget = host;
         _settings.Save();
-        try { await UpdateLatencyAsync(_refreshGen); }
+        try
+        {
+            await UpdateLatencyAsync(_refreshGen);
+            RebuildTopology();
+        }
         catch (Exception ex) { AppLog.Error("Ping target: " + ex.Message); }
     }
 
@@ -373,6 +581,8 @@ public partial class MainWindow : Window
     {
         if (string.IsNullOrWhiteSpace(server))
         {
+            _lastDnsServer = null;
+            _lastDnsMs = null;
             DnsLatencyValue.Foreground = NeutralText;
             DnsLatencyValue.Text = "—";
             DnsLatencyServer.Text = "no DNS server found";
@@ -388,6 +598,8 @@ public partial class MainWindow : Window
         try { ms = await NetOps.DnsLatencyAsync(server); }
         catch (Exception ex) { AppLog.Error("DNS latency: " + ex.Message); }   // never leave the card stuck on "…"
         if (gen != _refreshGen) return ms.HasValue;
+        _lastDnsServer = server;
+        _lastDnsMs = ms;
         if (ms is double v)
         {
             DnsLatencyValue.Text = $"{v:0} ms";
@@ -429,7 +641,7 @@ public partial class MainWindow : Window
         else if (names.Count > 0) box.SelectedIndex = 0;
     }
 
-    private static string? Selected(ComboBox box, TextBox output)
+    private static string? Selected(ComboBox box, OutputBox output)
     {
         if (box.SelectedItem is string s) return s;
         output.Text = "Select a network adapter first.";
@@ -444,7 +656,7 @@ public partial class MainWindow : Window
             ? "Cancelled: administrator permission (UAC) was declined. Nothing was changed."
             : "ERROR: " + ex.Message;
 
-    private static void AppendLine(TextBox box, string line)
+    private static void AppendLine(OutputBox box, string line)
     {
         box.AppendText(line + Environment.NewLine);
         box.ScrollToEnd();
@@ -454,7 +666,7 @@ public partial class MainWindow : Window
     /// Wraps an output box with a small header row ("OUTPUT" on the left, Copy / Save / Clear on the right),
     /// so the buttons are always visible above the text instead of hidden below a tall box.
     /// </summary>
-    private static void AddOutputTools(TextBox box)
+    private static void AddOutputTools(OutputBox box)
     {
         if (box.Parent is not Panel parent) return;
         int index = parent.Children.IndexOf(box);
@@ -470,7 +682,7 @@ public partial class MainWindow : Window
             try { if (box.Text.Length > 0) Clipboard.SetText(box.Text); }
             catch (Exception ex) { MessageBox.Show("Could not copy: " + ex.Message, "NETFORGE"); }
         };
-        save.Click += (_, _) => SaveText(box.Text);
+        save.Click += (_, _) => SaveOutput(box);
         clear.Click += (_, _) => box.Clear();
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal };
@@ -479,15 +691,17 @@ public partial class MainWindow : Window
         buttons.Children.Add(clear);
         DockPanel.SetDock(buttons, Dock.Right);
 
-        var header = new DockPanel { Margin = new Thickness(4, 0, 4, 2) };
-        header.Children.Add(buttons);
-        header.Children.Add(new TextBlock
+        var outputLabel = new TextBlock
         {
             Text = "OUTPUT",
             FontSize = 11,
-            Foreground = new SolidColorBrush(Color.FromRgb(0x9A, 0xA6, 0xB5)),
             VerticalAlignment = VerticalAlignment.Center
-        });
+        };
+        outputLabel.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");   // follows the dark / light theme
+
+        var header = new DockPanel { Margin = new Thickness(4, 0, 4, 2) };
+        header.Children.Add(buttons);
+        header.Children.Add(outputLabel);
         DockPanel.SetDock(header, Dock.Top);
 
         // Swap the box for a panel that holds the header + the box, in the same grid cell.
@@ -506,22 +720,29 @@ public partial class MainWindow : Window
         parent.Children.Insert(index, wrapper);
     }
 
-    private static void SaveText(string text)
+    /// <summary>Save the output as a colour HTML report (default) or plain text.</summary>
+    private static void SaveOutput(OutputBox box)
     {
-        if (text.Length == 0) { MessageBox.Show("There is nothing to save yet.", "NETFORGE"); return; }
+        if (box.Text.Length == 0) { MessageBox.Show("There is nothing to save yet.", "NETFORGE"); return; }
+        string page = box.Name.EndsWith("Output") ? box.Name[..^6] : box.Name;
         var dialog = new SaveFileDialog
         {
             Title = "Save output",
-            Filter = "Text file (*.txt)|*.txt",
-            FileName = $"netforge_output_{DateTime.Now:yyyyMMdd_HHmmss}.txt"
+            Filter = "HTML report (*.html)|*.html|Text file (*.txt)|*.txt",
+            FileName = $"netforge_{page}_{DateTime.Now:yyyyMMdd_HHmmss}",
+            AddExtension = true
         };
         if (dialog.ShowDialog() != true) return;
-        try { File.WriteAllText(dialog.FileName, text, Encoding.UTF8); }
+        try
+        {
+            bool text = dialog.FileName.EndsWith(".txt", StringComparison.OrdinalIgnoreCase);
+            File.WriteAllText(dialog.FileName, text ? box.Text : box.ToHtml("NETFORGE · " + page), Encoding.UTF8);
+        }
         catch (Exception ex) { MessageBox.Show("Could not save: " + ex.Message, "NETFORGE"); }
     }
 
     /// <summary>Runs work with busy/cursor handling and logging; shows errors in the given output box.</summary>
-    private async Task GuardAsync(string action, TextBox output, Func<Task> work)
+    private async Task GuardAsync(string action, OutputBox output, Func<Task> work)
     {
         if (_busy)
         {
@@ -535,12 +756,14 @@ public partial class MainWindow : Window
         try
         {
             await work();
+            output.Finish(action);
             AppLog.Info("DONE  " + action);
             AddRecent(action + "  ·  done");
         }
         catch (Exception ex)
         {
             output.Text = Describe(ex);
+            output.Fail(action, ex is Win32Exception { NativeErrorCode: 1223 });
             AppLog.Error(action + ": " + ex.Message);
             AddRecent(action + (ex is Win32Exception { NativeErrorCode: 1223 } ? "  ·  cancelled" : "  ·  failed"));
         }
@@ -553,7 +776,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Runs blocking work on a background thread so the window never freezes.</summary>
-    private Task RunAsync(string action, TextBox output, Func<string> work,
+    private Task RunAsync(string action, OutputBox output, Func<string> work,
         string busyText = "Working… (approve the UAC prompt if it appears)") =>
         GuardAsync(action, output, async () =>
         {
@@ -599,6 +822,24 @@ public partial class MainWindow : Window
                      "(a backup is made first, and 'Undo last change' can bring them back).\n\n" +
                      "You must restart Windows afterwards. Only do this if your network is broken.\n\nContinue?")) return;
         await RunAsync("Full network reset", OverviewOutput, NetOps.FullNetworkReset, "Resetting… (approve the UAC prompt)");
+
+        // The reset only takes effect after a restart: offer one (never automatic, with a 30 s countdown to cancel).
+        if (OverviewOutput.Text.Contains("Restart Windows now") &&
+            Confirm("The network reset is done, but it only takes effect after Windows restarts.\n\n" +
+                    "Restart Windows now? You get a 30-second countdown (cancel it with:  shutdown /a ).\n" +
+                    "Save your work in other programs first."))
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(System.IO.Path.Combine(Environment.SystemDirectory, "shutdown.exe"),
+                    "/r /t 30 /c \"NETFORGE: restarting to finish the network reset.\"")
+                { UseShellExecute = false, CreateNoWindow = true });
+                AppendLine(OverviewOutput, "");
+                AppendLine(OverviewOutput, "Restarting in 30 seconds. To cancel, open PowerShell and run:  shutdown /a");
+                AppLog.Info("Restart scheduled after full network reset");
+            }
+            catch (Exception ex) { MessageBox.Show("Could not start the restart: " + ex.Message, "NETFORGE"); }
+        }
     }
 
     private void NetworkSettings_Click(object sender, RoutedEventArgs e)
@@ -643,7 +884,7 @@ public partial class MainWindow : Window
     private async void Undo_Click(object sender, RoutedEventArgs e)
     {
         bool fromOverview = ReferenceEquals(MainTabs.SelectedItem, MainTabs.Items[0]);
-        TextBox output = fromOverview ? OverviewOutput : BackupOutput;
+        OutputBox output = fromOverview ? OverviewOutput : BackupOutput;
         var set = NetOps.LatestBackup();
         if (set == null)
         {
@@ -815,6 +1056,9 @@ public partial class MainWindow : Window
         string? adapter = DnsAdapter.SelectedItem as string;
         string extraText = DnsExtra.Text;
         bool testV6 = DnsIpv6.IsChecked == true;
+        bool wantDoh = DnsDoh.IsChecked == true;
+        string? autoPick = null;   // set when a built-in provider wins
+        double autoMs = 0;
 
         await GuardAsync("Find fastest DNS", DnsOutput, async () =>
         {
@@ -849,15 +1093,19 @@ public partial class MainWindow : Window
                 .ToList();
 
             Log("");
-            Log("RESULTS (fastest first; ranked by real DNS lookup time)");
-            Log($"{"#",-3}{"DNS server",-32}{"Lookup (median)",-17}{"Ping",-10}{"Success",-8}");
+            Log("@@HEAD|DNS RANKING · fastest first (real lookup time)");
+            Log("Legend: ★ best · green = fast · amber = okay · red = slow or failed");
+            double bestMs = ranked.Where(r => r.Ok > 0).Select(r => r.MedianMs).DefaultIfEmpty(1).Min();
             for (int i = 0; i < ranked.Count; i++)
             {
                 var r = ranked[i];
+                bool dead = r.Ok == 0;
                 string lookup = r.Ok > 0 ? $"{r.MedianMs:0.0} ms" : r.Sent == 0 ? "skipped" : "no reply";
                 string ping = r.PingMs >= 0 ? $"{r.PingMs:0} ms" : "blocked";
-                string success = r.Sent == 0 ? "-" : r.Ok == 0 ? "0" : $"{r.Ok}/{r.Sent}";
-                Log($"{i + 1,-3}{r.Name,-32}{lookup,-17}{ping,-10}{success}");
+                string success = r.Sent == 0 ? "-" : $"{r.Ok}/{r.Sent}";
+                string state = dead ? "bad" : (double)r.Ok / r.Sent < 0.9 ? "warn" : r.MedianMs <= 30 ? "ok" : r.MedianMs <= 80 ? "warn" : "bad";
+                int score = dead ? 0 : (int)Math.Clamp(bestMs / r.MedianMs * 100, 5, 100);
+                Log($"@@ROW|{i + 1}|{r.Name}|{lookup}|ping {ping} · passed {success}|{score}|{state}");
             }
             if (ranked.Any(r => r.Name.EndsWith("(IPv6)") && r.Ok == 0))
                 Log("(IPv6 servers with 'no reply' are normal if your internet connection has no IPv6.)");
@@ -894,7 +1142,9 @@ public partial class MainWindow : Window
             {
                 var item = ProviderItem(best.Name);
                 if (item != null) DnsProvider.SelectedItem = item;
-                Log($"'{best.Name}' is now selected in the Provider box. Press 'Apply DNS' to use it.");
+                Log($"'{best.Name}' is now selected in the Provider box.");
+                autoPick = best.Name;
+                autoMs = best.MedianMs;
             }
             Log("");
             Log("Notes: results vary a little each run, so test 2-3 times. This measures speed only. " +
@@ -902,6 +1152,29 @@ public partial class MainWindow : Window
                 "which plain Cloudflare, Google, Control D, DNS.SB and NextDNS do not. " +
                 "A faster DNS does not lower in-game ping.");
         });
+
+        // Automatic pick: offer to apply the winner right away (never forced: you confirm first).
+        if (autoPick != null && adapter != null &&
+            Confirm($"Fastest DNS found: {autoPick} ({autoMs:0.0} ms per lookup).\n\nApply it to '{adapter}' now? A backup is created first, and 'Undo last change' can reverse it."))
+        {
+            DnsPlan plan;
+            try
+            {
+                bool doh = wantDoh && NetOps.SupportsDoh() && NetOps.HasDoh(autoPick);
+                plan = NetOps.PlanDns(autoPick, "", "", doh);
+            }
+            catch (Exception ex) { AppendLine(DnsOutput, Describe(ex)); return; }
+
+            await GuardAsync("Apply DNS " + plan.Label, DnsOutput, async () =>
+            {
+                AppendLine(DnsOutput, "");
+                AppendLine(DnsOutput, "@@HEAD|APPLYING " + plan.Label + " DNS TO " + adapter);
+                AppendLine(DnsOutput, "Working… (approve the UAC prompt if it appears)");
+                string result = await Task.Run(() => NetOps.ApplyDns(adapter, plan));
+                AppendLine(DnsOutput, result);
+            });
+            _ = RefreshAllAsync(quiet: true);
+        }
     }
 
     // ------------------------------------------------------------------ adapter tuning
@@ -1001,14 +1274,17 @@ public partial class MainWindow : Window
                 .ToList();
 
             Log("");
-            Log("RESULTS (lowest delay first)");
-            Log($"{"#",-3}{"Region",-26}{"Delay (median)",-16}{"Best",-10}");
+            Log("@@HEAD|GAME REGION RANKING · lowest delay first");
+            Log("Legend: ★ closest · green = under 80 ms · amber = under 150 ms · red = slow or unreachable");
+            double bestMs = ranked.Where(r => r.Ok > 0).Select(r => r.MedianMs).DefaultIfEmpty(1).Min();
             for (int i = 0; i < ranked.Count; i++)
             {
                 var r = ranked[i];
+                string state = r.Ok == 0 ? "bad" : r.MedianMs <= 80 ? "ok" : r.MedianMs <= 150 ? "warn" : "bad";
+                int score = r.Ok == 0 ? 0 : (int)Math.Clamp(bestMs / r.MedianMs * 100, 5, 100);
                 string median = r.Ok > 0 ? $"{r.MedianMs:0} ms" : "no reply";
-                string best = r.Ok > 0 ? $"{r.MinMs:0} ms" : "-";
-                Log($"{i + 1,-3}{r.Name,-26}{median,-16}{best,-10}");
+                string best = r.Ok > 0 ? $"best {r.MinMs:0} ms" : "unreachable";
+                Log($"@@ROW|{i + 1}|{r.Name}|{median}|{best} · passed {r.Ok}/{r.Tries}|{score}|{state}");
             }
 
             var top = ranked.FirstOrDefault(r => r.Ok > 0);
@@ -1016,7 +1292,11 @@ public partial class MainWindow : Window
             if (top == null)
                 Log("No region answered. Check your internet connection, firewall or VPN, then try again.");
             else
+            {
                 Log($"Closest region: {top.Name} ({top.MedianMs:0} ms).");
+                var next = ranked.Skip(1).FirstOrDefault(r => r.Ok > 0);
+                if (next != null) Log($"Runner-up: {next.Name} ({next.MedianMs:0} ms).");
+            }
             Log("");
             Log("Note: these are cloud data centers (AWS regions), a guide to distance and routing quality. " +
                 "They are not your game's own servers, so use them to compare regions and spot a bad route, not as your exact in-game ping.");
