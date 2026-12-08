@@ -7,29 +7,30 @@ namespace NETFORGE;
 
 public partial class App : Application
 {
-    // Dark dropdown (ComboBox) look. Loaded at startup and TESTED there (WPF builds templates lazily, so a
+    // Themed dropdown (ComboBox) look. Loaded at startup and TESTED there (WPF builds templates lazily, so a
     // mistake would otherwise only show up on screen). If anything fails, NETFORGE falls back to plain,
-    // readable light dropdowns instead of broken ones. Nothing in here refers to another resource, so there
-    // is nothing to look up and fail.
-    private const string DarkThemeXaml = """
+    // readable light dropdowns instead of broken ones. The colours are {DynamicResource ...} names from
+    // AppTheme.cs, so the dropdowns switch between dark and light together with the rest of the app.
+    private const string DropdownThemeXaml = """
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
  <Style TargetType="ComboBoxItem">
   <Setter Property="OverridesDefaultStyle" Value="True"/>
-  <Setter Property="Foreground" Value="#F0F3F8"/>
+  <Setter Property="Foreground" Value="{DynamicResource TextMain}"/>
   <Setter Property="Padding" Value="8,5"/>
   <Setter Property="Template">
    <Setter.Value>
     <ControlTemplate TargetType="ComboBoxItem">
-     <Border x:Name="Bd" Background="Transparent" Padding="{TemplateBinding Padding}">
+     <Border x:Name="Bd" Background="Transparent" CornerRadius="5" Margin="3,1" Padding="{TemplateBinding Padding}">
       <ContentPresenter/>
      </Border>
      <ControlTemplate.Triggers>
       <Trigger Property="IsSelected" Value="True">
-       <Setter TargetName="Bd" Property="Background" Value="#2B3543"/>
+       <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Hover}"/>
       </Trigger>
       <Trigger Property="IsHighlighted" Value="True">
-       <Setter TargetName="Bd" Property="Background" Value="#2869B2"/>
+       <Setter TargetName="Bd" Property="Background" Value="{DynamicResource BtnPrimary}"/>
+       <Setter Property="Foreground" Value="White"/>
       </Trigger>
      </ControlTemplate.Triggers>
     </ControlTemplate>
@@ -38,10 +39,10 @@ public partial class App : Application
  </Style>
  <Style TargetType="ComboBox">
   <Setter Property="OverridesDefaultStyle" Value="True"/>
-  <Setter Property="Foreground" Value="#F0F3F8"/>
+  <Setter Property="Foreground" Value="{DynamicResource TextMain}"/>
   <Setter Property="Margin" Value="4"/>
   <Setter Property="Padding" Value="8,6"/>
-  <Setter Property="MinHeight" Value="32"/>
+  <Setter Property="MinHeight" Value="34"/>
   <Setter Property="Template">
    <Setter.Value>
     <ControlTemplate TargetType="ComboBox">
@@ -50,23 +51,23 @@ public partial class App : Application
                     IsChecked="{Binding Path=IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
        <ToggleButton.Template>
         <ControlTemplate TargetType="ToggleButton">
-         <Border x:Name="Bd" Background="#202630" BorderBrush="#364252" BorderThickness="1" CornerRadius="4">
-          <Path HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0" Data="M 0 0 L 4 4 L 8 0 Z" Fill="#9AA6B5"/>
+         <Border x:Name="Bd" Background="{DynamicResource Panel2}" BorderBrush="{DynamicResource Border}" BorderThickness="1" CornerRadius="8">
+          <Path HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0" Data="M 0 0 L 4 4 L 8 0 Z" Fill="{DynamicResource TextMuted}"/>
          </Border>
          <ControlTemplate.Triggers>
           <Trigger Property="IsMouseOver" Value="True">
-           <Setter TargetName="Bd" Property="Background" Value="#2B3543"/>
+           <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Hover}"/>
           </Trigger>
          </ControlTemplate.Triggers>
         </ControlTemplate>
        </ToggleButton.Template>
       </ToggleButton>
-      <ContentPresenter IsHitTestVisible="False" Margin="10,6,30,6" VerticalAlignment="Center" HorizontalAlignment="Left"
+      <ContentPresenter IsHitTestVisible="False" Margin="12,6,32,6" VerticalAlignment="Center" HorizontalAlignment="Left"
                         Content="{TemplateBinding SelectionBoxItem}"
                         ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"/>
       <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}"
              AllowsTransparency="True" Focusable="False" PopupAnimation="Slide">
-       <Border Background="#191D24" BorderBrush="#364252" BorderThickness="1" CornerRadius="4" Margin="0,2,0,0"
+       <Border Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Border}" BorderThickness="1" CornerRadius="8" Margin="0,3,0,0" Padding="0,3"
                MinWidth="{Binding Path=ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"
                MaxHeight="{TemplateBinding MaxDropDownHeight}">
         <ScrollViewer>
@@ -99,9 +100,17 @@ public partial class App : Application
             args.Handled = true;
         };
 
+        // Colours first (dark or light, as saved last time), so everything created below finds its brushes.
         try
         {
-            var dict = (ResourceDictionary)XamlReader.Parse(DarkThemeXaml);
+            var saved = AppSettings.Load();
+            AppTheme.Apply(!string.Equals(saved.Theme, "Light", StringComparison.OrdinalIgnoreCase));
+        }
+        catch (Exception ex) { AppLog.Error("Theme could not be applied: " + ex); }
+
+        try
+        {
+            var dict = (ResourceDictionary)XamlReader.Parse(DropdownThemeXaml);
 
             // Force-load both styles and build their templates once, here, so any problem throws NOW.
             var comboStyle = dict[typeof(ComboBox)] as Style ?? throw new InvalidOperationException("ComboBox style is missing.");
@@ -112,11 +121,11 @@ public partial class App : Application
             testItem.ApplyTemplate();
 
             Resources.MergedDictionaries.Add(dict);
-            AppLog.Info("Dark dropdown style loaded.");
+            AppLog.Info("Themed dropdown style loaded.");
         }
         catch (Exception ex)
         {
-            AppLog.Error("Dark dropdown style could not be loaded; using readable light dropdowns. " + ex);
+            AppLog.Error("Themed dropdown style could not be loaded; using readable light dropdowns. " + ex);
             UseLightDropdowns();
         }
 
