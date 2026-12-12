@@ -36,6 +36,9 @@ public record AdapterDetail(string Name, string Subtitle, bool IsPrimary, bool I
 
 public record ProfileTarget(string[] Names, string[] Values);
 
+/// <summary>The DNS servers an adapter uses right now. StaticV4/StaticV6: true = typed in by hand, false = handed out by the router (DHCP), null = could not tell.</summary>
+public record ActiveDnsInfo(string Adapter, string[] V4, string[] V6, bool? StaticV4, bool? StaticV6);
+
 public record DnsBenchResult(string Name, string Ip, int Sent, int Ok, double MedianMs, double AvgMs, double PingMs);
 
 public record RegionResult(string Name, string Host, int Tries, int Ok, double MedianMs, double MinMs);
@@ -978,6 +981,47 @@ Set-NetIPInterface -InterfaceAlias $n -AddressFamily IPv4 -NlMtuBytes " + mtu.To
         return null;
     }
 
+    /// <summary>
+    /// The DNS servers an adapter is really using (IPv4 and IPv6) and whether they were set by hand or come from the
+    /// router. Reads only; needs no administrator rights. Returns null if the adapter cannot be found.
+    /// </summary>
+    public static ActiveDnsInfo? DetectDns(string adapter)
+    {
+        try
+        {
+            foreach (var n in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (n.Name != adapter) continue;
+                var dns = n.GetIPProperties().DnsAddresses;
+                string[] v4 = dns.Where(d => d.AddressFamily == AddressFamily.InterNetwork).Select(d => d.ToString()).ToArray();
+                string[] v6 = dns
+                    .Where(d => d.AddressFamily == AddressFamily.InterNetworkV6 && !d.IsIPv6SiteLocal)   // fec0:: = placeholder, not a real server
+                    .Select(d => d.ToString())
+                    .Select(t => t.Contains('%') ? t[..t.IndexOf('%')] : t)                              // drop the zone id (fe80::1%12)
+                    .ToArray();
+                return new ActiveDnsInfo(adapter, v4, v6, HasManualDns(n.Id, "Tcpip"), HasManualDns(n.Id, "Tcpip6"));
+            }
+        }
+        catch (Exception ex) { AppLog.Error("Detect DNS: " + ex.Message); }
+        return null;
+    }
+
+    /// <summary>
+    /// True when DNS servers were typed in by hand for this adapter (Windows then stores them as "NameServer" under the
+    /// adapter's id); false when they come from the router; null when the registry could not be read.
+    /// </summary>
+    private static bool? HasManualDns(string interfaceId, string stack)
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                @"SYSTEM\CurrentControlSet\Services\" + stack + @"\Parameters\Interfaces\" + interfaceId);
+            if (key == null) return null;
+            return !string.IsNullOrWhiteSpace(key.GetValue("NameServer") as string);
+        }
+        catch { return null; }
+    }
+
     /// <summary>One ICMP echo; returns the round-trip time in ms, or null if there was no reply.</summary>
     public static async Task<long?> QuickPingAsync(string host, int timeoutMs = 1500)
     {
@@ -1073,16 +1117,21 @@ Set-NetIPInterface -InterfaceAlias $n -AddressFamily IPv4 -NlMtuBytes " + mtu.To
 
     /// <summary>
     /// Tests each DNS server with real lookups (3 rounds x 8 popular sites) plus 3 pings.
-    /// Needs no administrator rights. Call from the UI thread; <paramref name="log"/> runs there too.
+    /// Needs no administrator rights. Call from the UI thread; <paramref name="log"/> and <paramref name="progress"/> run there too.
+    /// <paramref name="progress"/> gets (servers finished, servers in total, the server about to be tested).
     /// </summary>
     public static async Task<List<DnsBenchResult>> BenchmarkDnsAsync(
-        IEnumerable<(string Name, string Ip)> servers, Action<string> log, int rounds = 3, int timeoutMs = 2000)
+        IEnumerable<(string Name, string Ip)> servers, Action<string> log, int rounds = 3, int timeoutMs = 2000,
+        Action<int, int, string>? progress = null)
     {
+        var list = servers.ToList();
         var results = new List<DnsBenchResult>();
         int v6InARow = 0;          // IPv6 servers in a row that did not answer at all
         bool skipV6 = false;
-        foreach (var (name, ipText) in servers)
+        int finished = 0;          // counted at the top of the loop, so the "continue" paths below need no bookkeeping
+        foreach (var (name, ipText) in list)
         {
+            progress?.Invoke(finished++, list.Count, name);
             var ip = IPAddress.Parse(ipText);
             bool isV6 = ip.AddressFamily == AddressFamily.InterNetworkV6;
             if (isV6 && skipV6)
@@ -1134,6 +1183,7 @@ Set-NetIPInterface -InterfaceAlias $n -AddressFamily IPv4 -NlMtuBytes " + mtu.To
             results.Add(new DnsBenchResult(name, ipText, sent, times.Count, Median(times),
                 times.Count > 0 ? times.Average() : 0, rtts.Count > 0 ? rtts.Average() : -1));
         }
+        progress?.Invoke(list.Count, list.Count, "");
         return results;
     }
 
@@ -1176,11 +1226,15 @@ Set-NetIPInterface -InterfaceAlias $n -AddressFamily IPv4 -NlMtuBytes " + mtu.To
         catch (ObjectDisposedException) { return null; }
     }
 
-    public static async Task<List<RegionResult>> TestRegionsAsync(Action<string> log, int attempts = 4, int timeoutMs = 1500)
+    /// <summary><paramref name="progress"/> gets (regions finished, regions in total, the region about to be tested).</summary>
+    public static async Task<List<RegionResult>> TestRegionsAsync(Action<string> log, int attempts = 4, int timeoutMs = 1500,
+        Action<int, int, string>? progress = null)
     {
         var results = new List<RegionResult>();
+        int finished = 0;
         foreach (var (name, host) in GameRegions)
         {
+            progress?.Invoke(finished++, GameRegions.Length, name);
             log($"Testing {name} ...");
             await TcpConnectAsync(host, 443, 3000); // warm-up: resolves the name, not counted
 
@@ -1196,6 +1250,7 @@ Set-NetIPInterface -InterfaceAlias $n -AddressFamily IPv4 -NlMtuBytes " + mtu.To
             results.Add(new RegionResult(name, host, tries, times.Count, Median(times),
                 times.Count > 0 ? times.Min() : 0));
         }
+        progress?.Invoke(GameRegions.Length, GameRegions.Length, "");
         return results;
     }
 
@@ -1209,18 +1264,20 @@ Set-NetIPInterface -InterfaceAlias $n -AddressFamily IPv4 -NlMtuBytes " + mtu.To
         if (!ValidHost(host)) throw new ArgumentException("Enter a valid hostname or IP address.");
 
         using var ping = new Ping();
+        bool everReplied = false;
         while (!ct.IsCancellationRequested)
         {
             long? rtt = null;
             try
             {
                 var r = await ping.SendPingAsync(host, timeoutMs);
-                if (r.Status == IPStatus.Success) rtt = r.RoundtripTime;
+                if (r.Status == IPStatus.Success) { rtt = r.RoundtripTime; everReplied = true; }
             }
-            catch (PingException ex)
+            catch (PingException ex) when (!everReplied)   // a bad host name still fails right away
             {
                 throw new InvalidOperationException($"Could not ping '{host}': {ex.InnerException?.Message ?? ex.Message}");
             }
+            catch (PingException) { }   // after the first reply, a failed name lookup or dropped network is a lost packet, not the end of the test
             if (ct.IsCancellationRequested) break;
             onSample(rtt);
             try { await Task.Delay(intervalMs, ct); }

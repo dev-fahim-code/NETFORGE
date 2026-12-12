@@ -51,8 +51,19 @@ public class AppSettings
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+            // Write to a temporary file and rename it, so a crash or power cut can never leave a half-written settings.json.
+            string temp = FilePath + ".tmp";
+            File.WriteAllText(temp, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+            File.Move(temp, FilePath, overwrite: true);
         }
         catch (Exception ex) { AppLog.Error("Could not save settings: " + ex.Message); }
+    }
+
+    /// <summary>Puts every option back to its default, in this same object (other code holds a reference to it).</summary>
+    public void ResetToDefaults()
+    {
+        var defaults = new AppSettings();
+        foreach (var property in typeof(AppSettings).GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+            if (property.CanWrite) property.SetValue(this, property.GetValue(defaults));
     }
 }

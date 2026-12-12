@@ -15,8 +15,13 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The validator is pure code, so it is compiled into the tests directly instead of referencing the WPF app. -->
+    <!-- The validator and the troubleshooting logic (NetAnalysis) are pure code, so it is compiled into the tests directly instead of referencing the WPF app. -->
     <Compile Include="..\NetForge\BackupValidator.cs" Link="BackupValidator.cs" />
+    <Compile Include="..\NetForge\NetAnalysis.cs" Link="NetAnalysis.cs" />
+    <!-- Update check, DNS matching and the uninstall plan are pure code too (no WPF), so they are compiled in directly as well. -->
+    <Compile Include="..\NetForge\Services\ReleaseVersion.cs" Link="ReleaseVersion.cs" />
+    <Compile Include="..\NetForge\Services\DnsMatch.cs" Link="DnsMatch.cs" />
+    <Compile Include="..\NetForge\Services\UninstallPlan.cs" Link="UninstallPlan.cs" />
     <None Include="TestData\real-dumps\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
