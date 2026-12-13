@@ -19,6 +19,20 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
+      - name: Verify tag matches project version
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          [xml]$project = Get-Content NetForge/NETFORGE.csproj
+          $projectVersion = $project.Project.PropertyGroup.Version
+          $tagVersion = $env:GITHUB_REF_NAME -replace '^v', ''
+          if ($tagVersion -ne $projectVersion) {
+            throw "Release tag v$tagVersion does not match project version $projectVersion."
+          }
+
+      - name: Run tests
+        run: dotnet test NetForge.Tests/NetForge.Tests.csproj -c Release
+
       - name: Publish single-file EXE
         run: >
           dotnet publish NetForge/NETFORGE.csproj -c Release -r win-x64
