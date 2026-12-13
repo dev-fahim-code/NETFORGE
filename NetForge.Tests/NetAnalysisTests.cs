@@ -102,7 +102,7 @@ public class NetAnalysisTests
     {
         Assert.Equal(8000d, NETFORGE.NetAnalysis.BitsPerSecond(100, 1100, 1));
         Assert.Equal(0d, NETFORGE.NetAnalysis.BitsPerSecond(1100, 100, 1));
-        Assert.Equal(0, NETFORGE.NetAnalysis.BitsPerSecond(0, 100, 0));
+        Assert.Equal(0d, NETFORGE.NetAnalysis.BitsPerSecond(0, 100, 0));
     }
 
     [Fact]
