@@ -50,7 +50,7 @@ public class NetAnalysisTests
         var result = await NETFORGE.NetAnalysis.FindPathMtuAsync(
             size => Task.FromResult(size <= 1400));
 
-        Assert.Equal(1428, result);
+        Assert.Equal<int?>(1428, result);
     }
 
     [Fact]
@@ -100,8 +100,8 @@ public class NetAnalysisTests
     [Fact]
     public void BitsPerSecond_HandlesCounterResetAndInvalidInterval()
     {
-        Assert.Equal(8000, NETFORGE.NetAnalysis.BitsPerSecond(100, 1100, 1));
-        Assert.Equal(0, NETFORGE.NetAnalysis.BitsPerSecond(1100, 100, 1));
+        Assert.Equal(8000d, NETFORGE.NetAnalysis.BitsPerSecond(100, 1100, 1));
+        Assert.Equal(0d, NETFORGE.NetAnalysis.BitsPerSecond(1100, 100, 1));
         Assert.Equal(0, NETFORGE.NetAnalysis.BitsPerSecond(0, 100, 0));
     }
 
