@@ -94,7 +94,10 @@ public class NetAnalysisTests
             new NETFORGE.TraceHop(3, "203.0.113.1", 95, 3, 3)
         };
 
-        var jump = NETFORGE.NetAnalysis.BiggestJump(hops);\n        Assert.NotNull(jump);\n        Assert.Equal(2, jump!.Value.Ttl);\n        Assert.Equal(78d, jump.Value.JumpMs);
+        var jump = NETFORGE.NetAnalysis.BiggestJump(hops);
+        Assert.NotNull(jump);
+        Assert.Equal(2, jump!.Value.Ttl);
+        Assert.Equal(78d, jump.Value.JumpMs);
     }
 
     [Fact]
