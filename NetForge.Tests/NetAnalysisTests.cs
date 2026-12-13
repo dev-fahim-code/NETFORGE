@@ -41,16 +41,16 @@ public class NetAnalysisTests
         var verdict = NETFORGE.NetAnalysis.Evaluate(steps);
 
         Assert.Equal("internet", verdict.BrokenKey);
-        Assert.Contains("no internet", verdict.Headline, StringComparison.OrdinalIgnoreCase);
+        Assert.True(verdict.Headline.Contains("no internet", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
     public async Task FindPathMtuAsync_FindsLargestPassingPayload()
     {
         var result = await NETFORGE.NetAnalysis.FindPathMtuAsync(
-            size => Task.FromResult(size <= 1472));
+            size => Task.FromResult(size <= 1400));
 
-        Assert.Equal(1500, result);
+        Assert.Equal(1428, result);
     }
 
     [Fact]
@@ -66,7 +66,7 @@ public class NetAnalysisTests
     public void MtuWarning_OnlyWarnsAboveMeasuredPathLimit()
     {
         Assert.Null(NETFORGE.NetAnalysis.MtuWarning(1400, 1450));
-        Assert.Contains("1450", NETFORGE.NetAnalysis.MtuWarning(1500, 1450));
+        Assert.Contains("1450", NETFORGE.NetAnalysis.MtuWarning(1500, 1450)!);
         Assert.Null(NETFORGE.NetAnalysis.MtuWarning(1500, null));
     }
 
@@ -94,7 +94,7 @@ public class NetAnalysisTests
             new NETFORGE.TraceHop(3, "203.0.113.1", 95, 3, 3)
         };
 
-        Assert.Equal((2, 78d), NETFORGE.NetAnalysis.BiggestJump(hops));
+        var jump = NETFORGE.NetAnalysis.BiggestJump(hops);\n        Assert.NotNull(jump);\n        Assert.Equal(2, jump!.Value.Ttl);\n        Assert.Equal(78d, jump.Value.JumpMs);
     }
 
     [Fact]
