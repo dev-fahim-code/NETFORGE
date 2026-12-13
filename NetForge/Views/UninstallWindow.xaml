@@ -1,0 +1,61 @@
+<Window x:Class="NETFORGE.UninstallWindow"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="Uninstall NETFORGE" Width="600" SizeToContent="Height" ResizeMode="NoResize"
+ WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+ Background="{DynamicResource Bg}" Foreground="{DynamicResource TextMain}" FontSize="13">
+ <Window.Resources>
+  <BooleanToVisibilityConverter x:Key="BoolToVis"/>
+  <Style x:Key="StepTitle" TargetType="TextBlock">
+   <Setter Property="FontSize" Value="15"/>
+   <Setter Property="FontWeight" Value="SemiBold"/>
+   <Setter Property="Foreground" Value="{DynamicResource TextMain}"/>
+  </Style>
+  <Style x:Key="StatusLine" TargetType="TextBlock" BasedOn="{StaticResource Hint}">
+   <Setter Property="Margin" Value="0,8,0,0"/>
+   <Style.Triggers>
+    <DataTrigger Binding="{Binding Status}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+    <DataTrigger Binding="{Binding StatusIsError}" Value="True"><Setter Property="Foreground" Value="{DynamicResource Bad}"/></DataTrigger>
+   </Style.Triggers>
+  </Style>
+ </Window.Resources>
+
+ <StackPanel Margin="24,20,24,20">
+  <TextBlock Text="Uninstall NETFORGE" FontSize="22" FontWeight="SemiBold"/>
+  <TextBlock Style="{StaticResource Hint}" Margin="0,4,0,14"
+    Text="Two steps: keep a copy of what you may want later, then remove everything from this PC."/>
+
+  <!-- Step 1: back up -->
+  <Border Style="{StaticResource Card}" Margin="0,0,0,10">
+   <StackPanel>
+    <TextBlock Style="{StaticResource StepTitle}" Text="1.  Keep a backup"/>
+    <TextBlock Style="{StaticResource Hint}" Margin="0,4,0,8" Text="{Binding BackupSummary}"/>
+    <StackPanel Visibility="{Binding HasBackups, Converter={StaticResource BoolToVis}}">
+     <WrapPanel>
+      <Button Content="Export backup…" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0" Command="{Binding ExportCommand}"
+        ToolTip="Saves your restore points and settings as one zip file. Choose a place that is not removed, such as Documents or a USB drive."/>
+     </WrapPanel>
+     <CheckBox Margin="0,10,0,0" IsChecked="{Binding SkipBackup, Mode=TwoWay}"
+               Content="I do not need a backup, uninstall without one"/>
+    </StackPanel>
+    <TextBlock Style="{StaticResource StatusLine}" Text="{Binding Status}"/>
+   </StackPanel>
+  </Border>
+
+  <!-- Step 2: what is removed -->
+  <Border Style="{StaticResource Card}" Margin="0,0,0,10">
+   <StackPanel>
+    <TextBlock Style="{StaticResource StepTitle}" Text="2.  What will be removed"/>
+    <TextBox Margin="0,8,0,0" IsReadOnly="True" BorderThickness="0" Background="Transparent" TextWrapping="Wrap"
+             FontSize="12" Foreground="{DynamicResource TextMuted}" Text="{Binding RemovedList, Mode=OneWay}"/>
+    <TextBlock Style="{StaticResource Hint}" Margin="0,10,0,0"
+      Text="The DNS and adapter settings you applied stay as they are. The restore points that could undo them are deleted, so if you want automatic DNS back, cancel now and use DNS manager > Restore automatic DNS first."/>
+   </StackPanel>
+  </Border>
+
+  <DockPanel LastChildFill="False">
+   <Button DockPanel.Dock="Right" Content="Uninstall" Style="{StaticResource DangerButton}" Margin="8,0,0,0" Command="{Binding UninstallCommand}"/>
+   <Button DockPanel.Dock="Right" Content="Cancel" Margin="0" IsCancel="True" Command="{Binding CancelCommand}"/>
+  </DockPanel>
+ </StackPanel>
+</Window>

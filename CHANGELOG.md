@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased
+New
+- **DNS manager: active DNS.** The page now reads which DNS servers the selected adapter uses right now and highlights them: a green "ACTIVE NOW" card (provider name, IPv4 and IPv6 servers, set by hand or from your router) and an ACTIVE badge on the matching entry of the provider list.
+- **DNS manager: Custom DNS section.** Always visible (no longer hidden behind a "Custom" entry): primary and secondary IPv4 and IPv6, with **Apply custom DNS**, **Save servers** and **Clear**. Applying still makes a backup first and works with Undo.
+- **Progress display** for **Find fastest DNS** and the **Game region test**: an animated spinner, the current stage, a progress bar and percent. The per-server "Testing..." / "Skipping..." lines moved behind a **See more** link (closed by default); the ranking stays in view and the page scrolls to it.
+- **Game region test** now has its own card on the Diagnostics page, with the progress and results right under the button instead of at the bottom of the page.
+- **Settings** is grouped into Appearance, Overview, Backups and data, Updates, Maintenance and About. Every option is saved the moment you change it; **Reset settings** applies the defaults immediately (no restart).
+- **Check for updates** (Settings > Updates): compares your version with the latest GitHub release. It runs only when you press the button; there is no start-up or background check, and nothing is downloaded.
+- **Export backups and settings** (Settings > Backups and data): packs restore points and settings into one zip.
+- **Uninstall** (Settings > Maintenance): offers to export your backups first, then removes the program, settings, backups, logs, unpacked temp files and shortcuts. DNS and adapter settings you applied are left as they are.
+
+Fixed
+- The output box no longer traps the mouse wheel: when it has nothing left to scroll, the page scrolls instead.
+- After an operation, the output is scrolled into view on every page (it used to happen only on the Overview).
+- `settings.json` is written to a temporary file and renamed, so a crash cannot leave it half-written.
+
+Changed
+- The DNS manager, the game region card and Settings moved out of `MainWindow` into their own UserControls and view models (`Views/`, `ViewModels/`, `Services/`).
+- Tests: version comparison, provider matching and the uninstall plan are pure code and unit tested.
+- PRIVACY.md and README describe the update-check button.
+
+## 1.3.0: Troubleshooting release
+New
+- **Diagnose my connection** (Diagnostics page): checks adapter, router, internet (by IP), DNS and websites in turn and tells you in plain words where the chain breaks first and what to try. A router or network that only ignores ping is shown as a note, not an outage.
+- **Traceroute** with per-hop latency (Diagnostics page): every router between you and a host, 3 probes each, colour-coded, with a **Stop trace** button. It points out a lasting jump in latency and ignores a slow router that recovers further on.
+- **Live bandwidth monitor** (Diagnostics page): download and upload speed per adapter, once a second, as a graph for the last 60 seconds, with peak and total since you started. It runs only while you have started it.
+- **Find path MTU** (TCP / MTU page): finds the largest packet that reaches a target without being split. If it is below your adapter's MTU, the value is filled in for you to review. **Apply MTU** now warns before you set a value above the path limit you measured.
+- **Network health report**: one self-contained HTML file with the connection check, your adapters and everything else you ran this session (traceroute, path MTU, live ping, bandwidth, DNS and region rankings). Follows light or dark. Honors **Hide IP details**. Start it from Diagnostics or the Overview quick actions.
+
+Fixed
+- The unit test project did not compile (one call in `NetAnalysisTests.cs` passed its argument in the wrong place), so `dotnet test` and the Build check failed. The Release workflow now runs the tests before it publishes.
+- The crash message pointed to the wrong place for the log file; it is under Settings.
+- **Ping** and **Start live ping** now accept a pasted address such as `https://example.com/page`, like Traceroute and Find path MTU already did.
+- The window title, About text and health report take the version from `NETFORGE.csproj`, so they can no longer disagree with it.
+- The date in saved HTML reports no longer depends on the Windows calendar or region setting.
+- PRIVACY.md lists the network activity of the new 1.3.0 tools.
+
+Changed
+- Tests: the new decision logic (diagnosis, path-MTU search, traceroute jump detection, rates, report) lives in `NetAnalysis.cs` and is unit tested without Windows.
+
 ## 1.2.4
 New
 - **Interactive network map** on the Overview: This PC, your adapters, the router, the Internet and your DNS server as connected circles. Lines turn green, amber or red with the connection state, moving dots show traffic, and the ping and DNS times sit on the lines. Hover a circle for details, click to pin them, drag to rearrange, double-click to reset.
@@ -75,4 +115,4 @@ Changed
 - Overview quick actions show their result in an output box on the Overview tab.
 
 ## 1.1.0
-See `FIXES.md`.
+Earlier fixes and changes: see the Git history.

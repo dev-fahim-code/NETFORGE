@@ -1,0 +1,148 @@
+<UserControl x:Class="NETFORGE.DnsManagerView"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:local="clr-namespace:NETFORGE">
+ <UserControl.Resources>
+  <BooleanToVisibilityConverter x:Key="BoolToVis"/>
+
+  <!-- One row of the Provider dropdown: name, "best for" note, and an ACTIVE badge on the one in use. -->
+  <DataTemplate x:Key="ProviderTemplate">
+   <StackPanel Orientation="Horizontal" ToolTip="{Binding Tooltip}" Background="Transparent">
+    <TextBlock Text="{Binding Key}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+    <TextBlock Text="{Binding BestForText}" Opacity="0.65" Margin="8,0,0,0" VerticalAlignment="Center"/>
+    <Border Background="{DynamicResource GoodSoft}" CornerRadius="5" Padding="7,1" Margin="10,0,0,0" VerticalAlignment="Center"
+            Visibility="{Binding IsActive, Converter={StaticResource BoolToVis}}">
+     <TextBlock Text="● ACTIVE" Foreground="{DynamicResource Good}" FontSize="10" FontWeight="SemiBold"/>
+    </Border>
+   </StackPanel>
+  </DataTemplate>
+
+  <Style x:Key="StatusText" TargetType="TextBlock" BasedOn="{StaticResource Hint}">
+   <Setter Property="Margin" Value="4,6,4,0"/>
+   <Style.Triggers>
+    <DataTrigger Binding="{Binding CustomStatus}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+    <DataTrigger Binding="{Binding CustomStatusKind}" Value="error"><Setter Property="Foreground" Value="{DynamicResource Bad}"/></DataTrigger>
+    <DataTrigger Binding="{Binding CustomStatusKind}" Value="ok"><Setter Property="Foreground" Value="{DynamicResource Good}"/></DataTrigger>
+   </Style.Triggers>
+  </Style>
+ </UserControl.Resources>
+
+ <!-- One scroll for the whole page. Progress and results are in the panel at the bottom, which scrolls itself into view. -->
+ <ScrollViewer VerticalScrollBarVisibility="Auto">
+  <StackPanel Margin="0,0,10,24">
+   <TextBlock Style="{StaticResource PageTitle}" Text="DNS manager"/>
+   <TextBlock Style="{StaticResource Hint}"
+     Text="See which DNS this adapter uses right now, switch to a built-in provider or your own servers, or find the fastest one. Applying needs administrator permission and saves a backup first."/>
+
+   <!-- ============ Active DNS (detected) ============ -->
+   <Border Style="{StaticResource Card}" Padding="0" BorderBrush="{DynamicResource Good}">
+    <Grid>
+     <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="5"/>
+      <ColumnDefinition Width="*"/>
+     </Grid.ColumnDefinitions>
+     <Border Grid.Column="0" Background="{DynamicResource Good}" CornerRadius="11,0,0,11"/>
+     <StackPanel Grid.Column="1" Margin="16,14,16,14">
+      <DockPanel>
+       <Button DockPanel.Dock="Right" Content="Refresh" Padding="12,5" Margin="0" Command="{Binding RefreshActiveCommand}"
+         ToolTip="Read the DNS servers of this adapter again."/>
+       <Border DockPanel.Dock="Left" Background="{DynamicResource GoodSoft}" CornerRadius="5" Padding="8,2" Margin="0,0,10,0" VerticalAlignment="Center">
+        <TextBlock Text="● ACTIVE NOW" Foreground="{DynamicResource Good}" FontSize="10.5" FontWeight="SemiBold"/>
+       </Border>
+       <TextBlock Style="{StaticResource Label}" Text="{Binding ActiveAdapterLabel}" Margin="0" VerticalAlignment="Center"/>
+      </DockPanel>
+      <TextBlock Text="{Binding ActiveTitle}" FontSize="20" FontWeight="SemiBold" Margin="0,8,0,0" TextWrapping="Wrap"/>
+      <TextBlock Style="{StaticResource Hint}" Margin="0,2,0,6" Text="{Binding ActiveNote}"/>
+      <TextBox Style="{StaticResource ValueBox}" FontWeight="Normal" Text="{Binding ActiveV4Line, Mode=OneWay}"/>
+      <TextBox Style="{StaticResource ValueBox}" FontWeight="Normal" Text="{Binding ActiveV6Line, Mode=OneWay}"/>
+     </StackPanel>
+    </Grid>
+   </Border>
+
+   <!-- ============ Built-in providers ============ -->
+   <Border Style="{StaticResource Card}">
+    <StackPanel>
+     <TextBlock Style="{StaticResource Section}" Text="Built-in providers"/>
+     <TextBlock Style="{StaticResource Label}" Text="Network adapter"/>
+     <ComboBox ItemsSource="{Binding Adapters}" SelectedItem="{Binding SelectedAdapter, Mode=TwoWay}"/>
+     <TextBlock Style="{StaticResource Label}" Text="Provider  (what each one is best for is shown beside its name; the one in use is marked ACTIVE)"/>
+     <ComboBox ItemsSource="{Binding Providers}" SelectedItem="{Binding SelectedProvider, Mode=TwoWay}"
+               ItemTemplate="{StaticResource ProviderTemplate}"/>
+     <TextBlock Style="{StaticResource Hint}" Margin="4,4,4,2" Text="{Binding ProviderNote}"/>
+     <CheckBox Content="Encrypted DNS (DoH) - Windows 11, built-in providers only"
+               IsChecked="{Binding UseDoh, Mode=TwoWay}" IsEnabled="{Binding CanUseDoh}"
+               ToolTip="{Binding DohTip}" ToolTipService.ShowOnDisabled="True"/>
+     <WrapPanel Margin="0,8,0,0">
+      <Button Content="Apply DNS" Style="{StaticResource PrimaryButton}" Command="{Binding ApplyProviderCommand}"/>
+      <Button Content="Restore automatic DNS" Command="{Binding RestoreAutoCommand}"/>
+      <Button Content="Show current DNS" Command="{Binding ShowCurrentCommand}"/>
+     </WrapPanel>
+    </StackPanel>
+   </Border>
+
+   <!-- ============ Custom DNS (always visible) ============ -->
+   <Border Style="{StaticResource Card}">
+    <StackPanel>
+     <DockPanel>
+      <Border DockPanel.Dock="Right" Background="{DynamicResource GoodSoft}" CornerRadius="5" Padding="8,2" VerticalAlignment="Center"
+              Visibility="{Binding IsCustomActive, Converter={StaticResource BoolToVis}}">
+       <TextBlock Text="● ACTIVE" Foreground="{DynamicResource Good}" FontSize="10.5" FontWeight="SemiBold"/>
+      </Border>
+      <TextBlock Style="{StaticResource Section}" Text="Custom DNS" VerticalAlignment="Center"/>
+     </DockPanel>
+     <TextBlock Style="{StaticResource Hint}" Margin="4,2,0,6"
+       Text="Use servers that are not in the list above, for example your own NextDNS profile or a Pi-hole. Fill in IPv4, IPv6 or both; whatever you leave empty is not changed."/>
+     <Grid>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <StackPanel Grid.Column="0">
+       <TextBlock Style="{StaticResource Label}" Text="Primary IPv4"/>
+       <TextBox Text="{Binding CustomPrimary, UpdateSourceTrigger=PropertyChanged}" ToolTip="Example: 1.1.1.1"/>
+      </StackPanel>
+      <StackPanel Grid.Column="1">
+       <TextBlock Style="{StaticResource Label}" Text="Secondary IPv4 (optional)"/>
+       <TextBox Text="{Binding CustomSecondary, UpdateSourceTrigger=PropertyChanged}" ToolTip="Example: 1.0.0.1"/>
+      </StackPanel>
+     </Grid>
+     <Grid>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <StackPanel Grid.Column="0">
+       <TextBlock Style="{StaticResource Label}" Text="Primary IPv6 (optional)"/>
+       <TextBox Text="{Binding CustomPrimary6, UpdateSourceTrigger=PropertyChanged}" ToolTip="Example: 2606:4700:4700::1111"/>
+      </StackPanel>
+      <StackPanel Grid.Column="1">
+       <TextBlock Style="{StaticResource Label}" Text="Secondary IPv6 (optional)"/>
+       <TextBox Text="{Binding CustomSecondary6, UpdateSourceTrigger=PropertyChanged}" ToolTip="Example: 2606:4700:4700::1001"/>
+      </StackPanel>
+     </Grid>
+     <TextBlock Style="{StaticResource Hint}" Margin="4,2,4,0" Text="Type plain addresses: no [brackets], no /64, no %zone."/>
+     <TextBlock Style="{StaticResource StatusText}" Text="{Binding CustomStatus}"/>
+     <WrapPanel Margin="0,8,0,0">
+      <Button Content="Apply custom DNS" Style="{StaticResource PrimaryButton}" Command="{Binding ApplyCustomCommand}"
+        ToolTip="Sets these servers on the adapter above (a backup is made first) and saves them."/>
+      <Button Content="Save servers" Command="{Binding SaveCustomCommand}"
+        ToolTip="Remember these servers for next time without changing Windows."/>
+      <Button Content="Clear" Command="{Binding ClearCustomCommand}" ToolTip="Empty the boxes and forget the saved servers."/>
+     </WrapPanel>
+    </StackPanel>
+   </Border>
+
+   <!-- ============ Find the fastest DNS ============ -->
+   <Border Style="{StaticResource Card}">
+    <StackPanel>
+     <TextBlock Style="{StaticResource Section}" Text="Find the fastest DNS"/>
+     <TextBlock Style="{StaticResource Hint}" Margin="4,2,0,6"
+       Text="Tests your current DNS and every built-in provider with real lookups. It only auto-selects a provider that blocks nothing or only malware."/>
+     <TextBlock Style="{StaticResource Label}" Text="Extra servers to test (optional, IPv4 or IPv6, separated by commas)"/>
+     <TextBox Text="{Binding ExtraServers, Mode=TwoWay}"/>
+     <CheckBox Content="Also test IPv6 servers (only if your internet supports IPv6)" IsChecked="{Binding TestIpv6, Mode=TwoWay}"/>
+     <WrapPanel Margin="0,4,0,0">
+      <Button Content="Find fastest DNS" Style="{StaticResource GreenButton}" Command="{Binding FindFastestCommand}"/>
+     </WrapPanel>
+    </StackPanel>
+   </Border>
+
+   <!-- ============ Progress, results and the "See more" log ============ -->
+   <local:OperationPanel DataContext="{Binding Operation}"/>
+  </StackPanel>
+ </ScrollViewer>
+</UserControl>

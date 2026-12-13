@@ -48,15 +48,35 @@ public partial class MainWindow : Window
     private long? _lastRtt;
     private int _jitterCount;
 
+    // 1.3.0 troubleshooting: the last results are kept so the health report can include them
+    private List<DiagStep>? _lastSteps;
+    private DiagVerdict? _lastVerdict;
+    private TraceResult? _lastTrace;
+    private PathMtuResult? _lastMtu;
+    private CancellationTokenSource? _traceCts;
+
+    // bandwidth monitor (only ticks while you have started it)
+    private const int MaxBwSamples = 60;
+    private readonly DispatcherTimer _bwTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly List<double> _bwDown = new(), _bwUp = new();
+    private string? _bwAdapterName;
+    private long _bwPrevRx, _bwPrevTx, _bwFirstRx, _bwFirstTx;
+    private DateTime _bwPrevTime;
+    private double _bwPeakDown, _bwPeakUp;
+
     // Colours come from the current theme (AppTheme.cs), so they are looked up each time they are used.
     private static Brush LineBrush => AppTheme.Brush("Accent");
     private static Brush LossBrush => AppTheme.Brush("Bad");
     private static Brush GridBrush => AppTheme.Brush("Border");
     private static Brush LabelBrush => AppTheme.Brush("TextFaint");
 
+    /// <summary>The version from NETFORGE.csproj (&lt;Version&gt;), so the title, About text and report never disagree with it.</summary>
+    private static string AppVersion => AppInfo.Version;
+
     public MainWindow()
     {
         InitializeComponent();
+        Title = "NETFORGE " + AppVersion;
         FontFamily = AppFonts.Ui;                 // embedded font (falls back to Segoe UI)
         LogoImage.Source = LoadLogo();
         ApplyWindowSettings();
@@ -65,19 +85,15 @@ public partial class MainWindow : Window
         AdminButton.Visibility = NetOps.IsAdmin() ? Visibility.Collapsed : Visibility.Visible;
 
         RecentList.ItemsSource = _recent;
-        foreach (var box in new[] { OverviewOutput, DnsOutput, TuneOutput, TcpOutput, DiagOutput, BackupOutput })
+        foreach (var box in new[] { OverviewOutput, TuneOutput, TcpOutput, DiagOutput, BackupOutput })
             AddOutputTools(box);
 
-        if (!NetOps.SupportsDoh())
-        {
-            DnsDoh.IsEnabled = false;
-            DnsDoh.ToolTip = "Encrypted DNS (DoH) needs Windows 11.";
-        }
-        FillProviderList();
+        InitializePages();
         RestoreControlsFromSettings();
-        UpdateDohAvailability();
 
         PingCanvas.SizeChanged += (_, _) => DrawGraph();
+        BwCanvas.SizeChanged += (_, _) => DrawBandwidth();
+        _bwTimer.Tick += BwTick;
         _autoTimer.Tick += AutoRefresh_Tick;
         Loaded += async (_, _) =>
         {
@@ -86,7 +102,7 @@ public partial class MainWindow : Window
             int keep = Math.Clamp(_settings.KeepBackups, 5, 500);
             _ = Task.Run(() => NetOps.PruneBackups(keep)); // keep only the newest backups
         };
-        Closing += (_, _) => { _autoTimer.Stop(); StopLive(); if (!_skipSaveOnClose) SaveSettings(); };
+        Closing += (_, _) => { _autoTimer.Stop(); StopLive(); StopTrace(); _bwTimer.Stop(); if (!_skipSaveOnClose) SaveSettings(); };
         Activated += (_, _) => RefreshIfStale();   // coming back to the window: re-read the Overview if it is old (no timers)
         AppLog.Info("NETFORGE started" + (NetOps.IsAdmin() ? " (administrator)" : ""));
     }
@@ -151,20 +167,7 @@ public partial class MainWindow : Window
 
     private void RestoreControlsFromSettings()
     {
-        if (_settings.DnsProvider != null)
-        {
-            var item = DnsProvider.Items.OfType<ComboBoxItem>().FirstOrDefault(c => c.Tag as string == _settings.DnsProvider);
-            if (item != null) DnsProvider.SelectedItem = item;
-        }
-        if (DnsProvider.SelectedIndex < 0 && DnsProvider.Items.Count > 0) DnsProvider.SelectedIndex = 0;
-        DnsPrimary.Text = _settings.CustomPrimary ?? "";
-        DnsSecondary.Text = _settings.CustomSecondary ?? "";
-        DnsPrimary6.Text = _settings.CustomPrimary6 ?? "";
-        DnsSecondary6.Text = _settings.CustomSecondary6 ?? "";
-        DnsExtra.Text = _settings.ExtraDnsServers ?? "";
         if (!string.IsNullOrWhiteSpace(_settings.PingHost)) PingHost.Text = _settings.PingHost;
-        DnsDoh.IsChecked = _settings.UseDoh && NetOps.SupportsDoh();
-        DnsIpv6.IsChecked = _settings.TestIpv6;
 
         string savedPing = NetOps.CleanHostInput(_settings.OverviewPingTarget ?? "");
         _pingTarget = NetOps.ValidHost(savedPing) ? savedPing : DefaultPingTarget;
@@ -172,16 +175,11 @@ public partial class MainWindow : Window
         AutoRefresh.IsChecked = _settings.AutoRefresh;
         int secs = Math.Clamp(_settings.RefreshSeconds, 2, 3600);
         _settings.RefreshSeconds = secs;
-        RefreshSecondsBox.Text = secs.ToString();
         _autoTimer.Interval = TimeSpan.FromSeconds(secs);
         HideIps.IsChecked = _settings.HideIps;
-        ThemeBox.SelectedIndex = AppTheme.IsDark ? 0 : 1;
 
         int tab = _settings.SelectedTab;
         NavList.SelectedIndex = tab >= 0 && tab < NavList.Items.Count ? tab : 0;
-
-        var keepItem = KeepBackups.Items.OfType<ComboBoxItem>().FirstOrDefault(c => c.Content as string == _settings.KeepBackups.ToString());
-        KeepBackups.SelectedItem = keepItem ?? KeepBackups.Items[1];
     }
 
     private void SaveSettings()
@@ -196,21 +194,12 @@ public partial class MainWindow : Window
             _settings.Maximized = WindowState == WindowState.Maximized;
             _settings.SelectedTab = MainTabs.SelectedIndex;
             _settings.Theme = AppTheme.IsDark ? "Dark" : "Light";
-            _settings.DnsAdapter = DnsAdapter.SelectedItem as string ?? _settings.DnsAdapter;
             _settings.TuneAdapter = TuneAdapter.SelectedItem as string ?? _settings.TuneAdapter;
             _settings.MtuAdapter = MtuAdapter.SelectedItem as string ?? _settings.MtuAdapter;
-            _settings.DnsProvider = (DnsProvider.SelectedItem as ComboBoxItem)?.Tag as string;
-            _settings.CustomPrimary = DnsPrimary.Text;
-            _settings.CustomSecondary = DnsSecondary.Text;
-            _settings.CustomPrimary6 = DnsPrimary6.Text;
-            _settings.CustomSecondary6 = DnsSecondary6.Text;
             _settings.OverviewPingTarget = _pingTarget;
             _settings.AutoRefresh = AutoRefresh.IsChecked == true;
             _settings.HideIps = HideIps.IsChecked == true;
-            _settings.ExtraDnsServers = DnsExtra.Text;
             _settings.PingHost = PingHost.Text;
-            _settings.UseDoh = DnsDoh.IsChecked == true;
-            _settings.TestIpv6 = DnsIpv6.IsChecked == true;
             _settings.Save();
         }
         catch (Exception ex) { AppLog.Error("SaveSettings: " + ex.Message); }
@@ -218,16 +207,80 @@ public partial class MainWindow : Window
 
     // ------------------------------------------------------------------ theme
 
-    private void ThemeBox_Changed(object sender, SelectionChangedEventArgs e)
+    /// <summary>Applies the dark or light theme to the live window (called when Settings changes it).</summary>
+    private void ApplyTheme(bool dark)
     {
-        if (!IsLoaded || ThemeBox.SelectedIndex < 0) return;   // fires while the window is loading
-        bool dark = ThemeBox.SelectedIndex == 0;
         if (dark == AppTheme.IsDark) return;
         AppTheme.Apply(dark);
         ApplyTitleBar(dark);
         DrawGraph();
+        DrawBandwidth();
         Topology.InvalidateVisual();
         _ = RefreshAllAsync(quiet: true);   // re-colours the status and latency values
+    }
+
+    // ------------------------------------------------------------------ pages (DNS Manager, game region test, Settings)
+
+    /// <summary>
+    /// The DNS Manager, the game region card and Settings are separate UserControls with their own view models.
+    /// This is all MainWindow does for them: hand over the shared settings and the busy gate, and react to a few events.
+    /// </summary>
+    private void InitializePages()
+    {
+        var context = new PageContext
+        {
+            Settings = _settings,
+            RunGuarded = RunGuardedAsync,
+            AddRecent = AddRecent,
+            NetworkChanged = () => _ = RefreshAllAsync(quiet: true)
+        };
+        DnsPage.Initialize(context);
+        RegionPage.Initialize(context);
+        SettingsPage.Initialize(context);
+
+        var settings = SettingsPage.ViewModel!;
+        settings.ThemeChanged += ApplyTheme;
+        settings.RefreshIntervalChanged += secs => _autoTimer.Interval = TimeSpan.FromSeconds(secs);
+        settings.SettingsReset += ApplyResetSettings;
+        settings.UninstallStarted += () => _skipSaveOnClose = true;   // the app is about to be removed: do not write settings.json again
+    }
+
+    /// <summary>The same "one operation at a time" gate as GuardAsync, for the pages that show their own progress.</summary>
+    private async Task<bool> RunGuardedAsync(string action, Func<Task<bool>> work)
+    {
+        if (_busy)
+        {
+            MessageBox.Show("Another operation is still running. Please wait for it to finish.", "NETFORGE");
+            return false;
+        }
+        _busy = true;
+        Mouse.OverrideCursor = Cursors.Wait;
+        AppLog.Info("START " + action);
+        bool ok = false;
+        try { ok = await work(); }
+        finally
+        {
+            _busy = false;
+            Mouse.OverrideCursor = null;
+        }
+        AppLog.Info((ok ? "DONE  " : "FAIL  ") + action);
+        AddRecent(action + (ok ? "  ·  done" : "  ·  failed"));
+        return ok;
+    }
+
+    /// <summary>After "Reset settings": _settings already holds the defaults, so show them in the live window right away.</summary>
+    private void ApplyResetSettings()
+    {
+        string savedPing = NetOps.CleanHostInput(_settings.OverviewPingTarget ?? "");
+        _pingTarget = NetOps.ValidHost(savedPing) ? savedPing : DefaultPingTarget;
+        PingTargetBox.Text = _pingTarget;
+        AutoRefresh.IsChecked = _settings.AutoRefresh;
+        HideIps.IsChecked = _settings.HideIps;
+        _autoTimer.Interval = TimeSpan.FromSeconds(Math.Clamp(_settings.RefreshSeconds, 2, 3600));
+        if (!string.IsNullOrWhiteSpace(_settings.PingHost)) PingHost.Text = _settings.PingHost;
+        ApplyTheme(!string.Equals(_settings.Theme, "Light", StringComparison.OrdinalIgnoreCase));
+        DnsPage.ReloadFromSettings();
+        AddRecent("Settings reset to defaults");
     }
 
     /// <summary>The logo for the sidebar: the largest picture inside netforge_app.ico.</summary>
@@ -275,34 +328,6 @@ public partial class MainWindow : Window
         catch (Exception ex) { MessageBox.Show("Could not copy: " + ex.Message, "NETFORGE"); }
     }
 
-    // ------------------------------------------------------------------ auto refresh interval (Settings)
-
-    private void RefreshSeconds_KeyDown(object sender, KeyEventArgs e)
-    {
-        if (e.Key != Key.Enter) return;
-        ApplyRefreshSeconds();
-        e.Handled = true;
-    }
-
-    private void RefreshSeconds_LostFocus(object sender, RoutedEventArgs e) => ApplyRefreshSeconds();
-
-    private void ApplyRefreshSeconds()
-    {
-        if (!int.TryParse(RefreshSecondsBox.Text.Trim(), out int secs) || secs < 2 || secs > 3600)
-        {
-            RefreshSecondsNote.Text = "Enter a whole number from 2 to 3600.";
-            RefreshSecondsNote.Foreground = ErrorText;
-            return;
-        }
-        RefreshSecondsBox.Text = secs.ToString();
-        RefreshSecondsNote.Text = $"Auto refresh runs every {secs} s.";
-        RefreshSecondsNote.Foreground = MutedText;
-        if (secs == _settings.RefreshSeconds) return;
-        _settings.RefreshSeconds = secs;
-        _autoTimer.Interval = TimeSpan.FromSeconds(secs);
-        _settings.Save();
-    }
-
     // ------------------------------------------------------------------ helpers
 
     /// <summary>
@@ -334,9 +359,10 @@ public partial class MainWindow : Window
             }
 
             var names = _adapters.Select(a => a.Name).ToList();
-            SetItems(DnsAdapter, names, primary?.Name, _settings.DnsAdapter);
+            DnsPage.SetAdapters(names, primary?.Name);
             SetItems(TuneAdapter, names, primary?.Name, _settings.TuneAdapter);
             SetItems(MtuAdapter, names, primary?.Name, _settings.MtuAdapter);
+            SetItems(BwAdapter, names, primary?.Name, null);
 
             // The DNS latency card follows the adapter that carries the internet.
             string? firstDns = snap.Details.FirstOrDefault(d => d.IsPrimary)?.FirstDns;
@@ -752,7 +778,7 @@ public partial class MainWindow : Window
         _busy = true;
         Mouse.OverrideCursor = Cursors.Wait;
         AppLog.Info("START " + action);
-        if (ReferenceEquals(output, OverviewOutput)) OverviewOutput.BringIntoView();   // the output box sits below the cards: scroll to it
+        RevealOutput(output);   // the output box sits below the cards: scroll so the result is not left off-screen
         try
         {
             await work();
@@ -771,9 +797,12 @@ public partial class MainWindow : Window
         {
             _busy = false;
             Mouse.OverrideCursor = null;
-            if (ReferenceEquals(output, OverviewOutput)) OverviewOutput.BringIntoView();
+            RevealOutput(output);
         }
     }
+
+    /// <summary>Scrolls the page so the output box (with its Copy / Save / Clear bar) is in view.</summary>
+    private static void RevealOutput(OutputBox output) => ((output.Parent as FrameworkElement) ?? output).BringIntoView();
 
     /// <summary>Runs blocking work on a background thread so the window never freezes.</summary>
     private Task RunAsync(string action, OutputBox output, Func<string> work,
@@ -848,16 +877,6 @@ public partial class MainWindow : Window
         catch (Exception ex) { MessageBox.Show("Could not open Windows Network Settings: " + ex.Message, "NETFORGE"); }
     }
 
-    private void OpenLog_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            if (!File.Exists(AppLog.LogFile)) AppLog.Info("Log opened.");
-            Process.Start(new ProcessStartInfo(AppLog.LogFile) { UseShellExecute = true });
-        }
-        catch (Exception ex) { MessageBox.Show("Could not open the log: " + ex.Message, "NETFORGE"); }
-    }
-
     private void AdminButton_Click(object sender, RoutedEventArgs e)
     {
         if (!Confirm("Restart NETFORGE as administrator?\n\nWindows asks for permission once. After that NETFORGE won't ask again before each change.")) return;
@@ -903,37 +922,6 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OpenData_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NETFORGE");
-            Directory.CreateDirectory(dir);
-            Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
-        }
-        catch (Exception ex) { MessageBox.Show("Could not open the data folder: " + ex.Message, "NETFORGE"); }
-    }
-
-    private void KeepBackups_Changed(object sender, SelectionChangedEventArgs e)
-    {
-        if (KeepBackups?.SelectedItem is ComboBoxItem { Content: string text } && int.TryParse(text, out int n))
-            _settings.KeepBackups = n;
-    }
-
-    private void ResetSettings_Click(object sender, RoutedEventArgs e)
-    {
-        if (!Confirm("Forget the saved window position, adapters and options?\n\nBackups and the log are not touched.")) return;
-        try
-        {
-            string file = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NETFORGE", "settings.json");
-            if (File.Exists(file)) File.Delete(file);
-            _skipSaveOnClose = true; // otherwise closing the window would write them again
-            AddRecent("Saved settings reset");
-            MessageBox.Show("Saved settings were reset. They take effect the next time you start NETFORGE.", "NETFORGE");
-        }
-        catch (Exception ex) { MessageBox.Show("Could not reset the settings: " + ex.Message, "NETFORGE"); }
-    }
-
     private void OpenBackup_Click(object sender, RoutedEventArgs e)
     {
         try
@@ -967,214 +955,6 @@ public partial class MainWindow : Window
         string file = dialog.FileName;
         if (!Confirm($"Restore this network configuration?\n\n{file}\n\nIt can change multiple interface settings. A safety backup of the current configuration is created first.")) return;
         await RunAsync("Restore backup", BackupOutput, () => NetOps.RestoreBackup(file));
-    }
-
-    // ------------------------------------------------------------------ DNS
-
-    /// <summary>Builds the Provider dropdown: "Name  ·  Best for ..." for each provider. The plain name is kept in Tag.</summary>
-    private void FillProviderList()
-    {
-        DnsProvider.Items.Clear();
-        DnsProvider.Items.Add(new ComboBoxItem
-        {
-            Content = NetOps.AutomaticKey + "  ·  Best for your router's own DNS (default)",
-            Tag = NetOps.AutomaticKey,
-            ToolTip = "Uses the DNS servers your router or internet provider hands out."
-        });
-        foreach (var p in NetOps.Providers)
-            DnsProvider.Items.Add(new ComboBoxItem { Content = p.Label, Tag = p.Key, ToolTip = p.Note });
-        DnsProvider.Items.Add(new ComboBoxItem
-        {
-            Content = NetOps.CustomKey + "  ·  Best for your own servers (IPv4 and/or IPv6)",
-            Tag = NetOps.CustomKey,
-            ToolTip = "Type your own DNS servers, IPv4, IPv6 or both."
-        });
-        DnsProvider.SelectedIndex = 0;
-    }
-
-    private string SelectedProviderKey() => (DnsProvider.SelectedItem as ComboBoxItem)?.Tag as string ?? NetOps.AutomaticKey;
-
-    private ComboBoxItem? ProviderItem(string key) =>
-        DnsProvider.Items.OfType<ComboBoxItem>().FirstOrDefault(c => c.Tag as string == key);
-
-    private void DnsProvider_Changed(object sender, SelectionChangedEventArgs e) => UpdateDohAvailability();
-
-    private void UpdateDohAvailability()
-    {
-        if (DnsDoh == null || DnsProvider == null || CustomDnsPanel == null || DnsProviderNote == null) return; // fires while the window is still loading
-        string provider = SelectedProviderKey();
-        CustomDnsPanel.Visibility = provider == NetOps.CustomKey ? Visibility.Visible : Visibility.Collapsed;
-
-        var info = NetOps.GetProvider(provider);
-        bool win11 = NetOps.SupportsDoh();
-        bool usable = win11 && info?.DohTemplate != null;
-        DnsDoh.IsEnabled = usable;
-        if (!usable) DnsDoh.IsChecked = false;
-        DnsDoh.ToolTip = !win11 ? "Encrypted DNS (DoH) needs Windows 11."
-            : info == null ? "Encrypted DNS (DoH) works with the built-in providers, not with Automatic or Custom."
-            : info.DohTemplate == null ? info.Key + " has no free encrypted-DNS address, so it can only be used as normal DNS."
-            : "Also switch on encrypted DNS (DoH) for this provider.";
-
-        DnsProviderNote.Text = provider == NetOps.AutomaticKey ? "Uses whatever DNS servers your router or internet provider hands out (DHCP)."
-            : provider == NetOps.CustomKey ? "Type your own servers below: IPv4, IPv6 or both. Anything you leave empty is not changed."
-            : info == null ? ""
-            : info.Note + "\nIPv4: " + string.Join(", ", info.V4) + "     IPv6: " + (info.V6.Length > 0 ? string.Join(", ", info.V6) : "none");
-    }
-
-    private async void ApplyDns_Click(object sender, RoutedEventArgs e)
-    {
-        if (Selected(DnsAdapter, DnsOutput) is not string adapter) return;
-        string provider = SelectedProviderKey();
-        DnsPlan plan;
-        try
-        {
-            plan = NetOps.PlanDns(provider, DnsPrimary.Text, DnsSecondary.Text, DnsDoh.IsChecked == true,
-                DnsPrimary6.Text, DnsSecondary6.Text);
-        }
-        catch (Exception ex) { DnsOutput.Text = Describe(ex); return; }
-
-        if (!Confirm($"Apply {plan.Label} DNS to '{adapter}'? A backup is created first. Your network may briefly reconnect.")) return;
-        await RunAsync("Apply DNS " + plan.Label, DnsOutput, () => NetOps.ApplyDns(adapter, plan));
-    }
-
-    private async void AutoDns_Click(object sender, RoutedEventArgs e)
-    {
-        if (Selected(DnsAdapter, DnsOutput) is not string adapter) return;
-        if (!Confirm($"Restore automatic (DHCP) DNS for '{adapter}'? A backup is created first.")) return;
-        var plan = NetOps.PlanDns(NetOps.AutomaticKey, "", "");
-        await RunAsync("Restore automatic DNS", DnsOutput, () => NetOps.ApplyDns(adapter, plan));
-    }
-
-    private async void ShowDns_Click(object sender, RoutedEventArgs e)
-    {
-        if (Selected(DnsAdapter, DnsOutput) is not string adapter) return;
-        await RunAsync("Show DNS", DnsOutput, () => NetOps.ShowDns(adapter), "Reading DNS settings…");
-    }
-
-    private async void BestDns_Click(object sender, RoutedEventArgs e)
-    {
-        string? adapter = DnsAdapter.SelectedItem as string;
-        string extraText = DnsExtra.Text;
-        bool testV6 = DnsIpv6.IsChecked == true;
-        bool wantDoh = DnsDoh.IsChecked == true;
-        string? autoPick = null;   // set when a built-in provider wins
-        double autoMs = 0;
-
-        await GuardAsync("Find fastest DNS", DnsOutput, async () =>
-        {
-            DnsOutput.Clear();
-            void Log(string s) => AppendLine(DnsOutput, s);
-
-            var servers = NetOps.PresetServers().ToList();
-            string? current = adapter != null ? NetOps.CurrentDnsV4(adapter) : null;
-            if (current != null && servers.All(s => s.Ip != current)) servers.Insert(0, ("Your current DNS", current));
-
-            foreach (string part in extraText.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                if (NetOps.TryNormalizeIPv4(part, out string v4))
-                {
-                    if (servers.All(s => s.Ip != v4)) servers.Add(("Custom " + v4, v4));
-                }
-                else if (NetOps.TryNormalizeIPv6(part, out string v6))
-                {
-                    if (servers.All(s => s.Ip != v6)) servers.Add(("Custom " + v6 + " (IPv6)", v6));
-                }
-                else Log($"Ignored '{part}': not a valid IPv4 or IPv6 address.");
-            }
-            if (testV6) servers.AddRange(NetOps.PresetServersV6());
-
-            Log($"Testing {servers.Count} DNS servers: 24 real lookups + 3 pings each (up to about {servers.Count * 4} seconds). Please wait...");
-            Log("");
-            var results = await NetOps.BenchmarkDnsAsync(servers, Log);
-
-            var ranked = results
-                .OrderBy(r => r.Sent == 0 || (double)r.Ok / r.Sent < 0.9)   // unreliable servers last
-                .ThenBy(r => r.Ok == 0 ? double.MaxValue : r.MedianMs)
-                .ToList();
-
-            Log("");
-            Log("@@HEAD|DNS RANKING · fastest first (real lookup time)");
-            Log("Legend: ★ best · green = fast · amber = okay · red = slow or failed");
-            double bestMs = ranked.Where(r => r.Ok > 0).Select(r => r.MedianMs).DefaultIfEmpty(1).Min();
-            for (int i = 0; i < ranked.Count; i++)
-            {
-                var r = ranked[i];
-                bool dead = r.Ok == 0;
-                string lookup = r.Ok > 0 ? $"{r.MedianMs:0.0} ms" : r.Sent == 0 ? "skipped" : "no reply";
-                string ping = r.PingMs >= 0 ? $"{r.PingMs:0} ms" : "blocked";
-                string success = r.Sent == 0 ? "-" : $"{r.Ok}/{r.Sent}";
-                string state = dead ? "bad" : (double)r.Ok / r.Sent < 0.9 ? "warn" : r.MedianMs <= 30 ? "ok" : r.MedianMs <= 80 ? "warn" : "bad";
-                int score = dead ? 0 : (int)Math.Clamp(bestMs / r.MedianMs * 100, 5, 100);
-                Log($"@@ROW|{i + 1}|{r.Name}|{lookup}|ping {ping} · passed {success}|{score}|{state}");
-            }
-            if (ranked.Any(r => r.Name.EndsWith("(IPv6)") && r.Ok == 0))
-                Log("(IPv6 servers with 'no reply' are normal if your internet connection has no IPv6.)");
-
-            // Only IPv4 servers can be applied by the DNS tab, so the winner is picked from those.
-            // A provider that blocks ads or adult sites is never selected automatically: that should be your choice.
-            static bool Neutral(DnsBenchResult r) => (NetOps.GetProvider(r.Name)?.Filter ?? DnsFilter.None) <= DnsFilter.Malware;
-            var fastestOverall = ranked.FirstOrDefault(r => !r.Name.EndsWith("(IPv6)") && r.Ok > 0);
-            var best = ranked.FirstOrDefault(r => !r.Name.EndsWith("(IPv6)") && r.Ok > 0 && Neutral(r));
-            Log("");
-            if (best == null)
-            {
-                Log("No DNS server answered. Check your internet connection, firewall or VPN, then try again.");
-                return;
-            }
-
-            Log($"Fastest: {best.Name} ({best.MedianMs:0.0} ms per lookup).");
-            if (fastestOverall != null && fastestOverall != best)
-                Log($"Fastest overall was {fastestOverall.Name} ({fastestOverall.MedianMs:0.0} ms), but it blocks ads or adult sites, so it was not selected for you. Pick it yourself if you want that filtering.");
-
-            if (best.Name == "Your current DNS")
-            {
-                Log("Your current DNS is already the fastest, so no change is needed.");
-            }
-            else if (best.Name.StartsWith("Custom "))
-            {
-                var custom = ProviderItem(NetOps.CustomKey);
-                if (custom != null) DnsProvider.SelectedItem = custom;
-                DnsPrimary.Text = best.Ip;
-                DnsSecondary.Text = "";
-                Log($"'Custom' with {best.Ip} is now selected. Press 'Apply DNS' to use it.");
-            }
-            else
-            {
-                var item = ProviderItem(best.Name);
-                if (item != null) DnsProvider.SelectedItem = item;
-                Log($"'{best.Name}' is now selected in the Provider box.");
-                autoPick = best.Name;
-                autoMs = best.MedianMs;
-            }
-            Log("");
-            Log("Notes: results vary a little each run, so test 2-3 times. This measures speed only. " +
-                "Providers marked Security, Family or Ads (and Quad9, AdGuard, OpenDNS, DNS4EU) block some domains, " +
-                "which plain Cloudflare, Google, Control D, DNS.SB and NextDNS do not. " +
-                "A faster DNS does not lower in-game ping.");
-        });
-
-        // Automatic pick: offer to apply the winner right away (never forced: you confirm first).
-        if (autoPick != null && adapter != null &&
-            Confirm($"Fastest DNS found: {autoPick} ({autoMs:0.0} ms per lookup).\n\nApply it to '{adapter}' now? A backup is created first, and 'Undo last change' can reverse it."))
-        {
-            DnsPlan plan;
-            try
-            {
-                bool doh = wantDoh && NetOps.SupportsDoh() && NetOps.HasDoh(autoPick);
-                plan = NetOps.PlanDns(autoPick, "", "", doh);
-            }
-            catch (Exception ex) { AppendLine(DnsOutput, Describe(ex)); return; }
-
-            await GuardAsync("Apply DNS " + plan.Label, DnsOutput, async () =>
-            {
-                AppendLine(DnsOutput, "");
-                AppendLine(DnsOutput, "@@HEAD|APPLYING " + plan.Label + " DNS TO " + adapter);
-                AppendLine(DnsOutput, "Working… (approve the UAC prompt if it appears)");
-                string result = await Task.Run(() => NetOps.ApplyDns(adapter, plan));
-                AppendLine(DnsOutput, result);
-            });
-            _ = RefreshAllAsync(quiet: true);
-        }
     }
 
     // ------------------------------------------------------------------ adapter tuning
@@ -1230,7 +1010,8 @@ public partial class MainWindow : Window
             return;
         }
         if (Selected(MtuAdapter, TcpOutput) is not string adapter) return;
-        if (!Confirm($"Back up the current configuration and set the IPv4 MTU to {mtu} for '{adapter}'? An incorrect MTU can break connectivity.")) return;
+        string tooBig = NetAnalysis.MtuWarning(mtu, _lastMtu?.PathMtu) ?? "";   // from the last "Find path MTU" run, if any
+        if (!Confirm(tooBig + $"Back up the current configuration and set the IPv4 MTU to {mtu} for '{adapter}'? An incorrect MTU can break connectivity.")) return;
         await RunAsync("Set MTU " + mtu, TcpOutput, () => NetOps.SetMtu(adapter, mtu));
     }
 
@@ -1243,7 +1024,7 @@ public partial class MainWindow : Window
             await NetOps.PingAsync(host, line => AppendLine(DiagOutput, line));
         });
 
-    private async void Ping_Click(object sender, RoutedEventArgs e) => await PingHostAsync(PingHost.Text.Trim());
+    private async void Ping_Click(object sender, RoutedEventArgs e) => await PingHostAsync(NetOps.CleanHostInput(PingHost.Text));
 
     private async void GatewayPing_Click(object sender, RoutedEventArgs e)
     {
@@ -1258,49 +1039,339 @@ public partial class MainWindow : Window
         catch (Exception ex) { DiagOutput.Text = Describe(ex); }
     }
 
-    private async void Regions_Click(object sender, RoutedEventArgs e)
+    // ------------------------------------------------------------------ 1.3.0: diagnose wizard
+
+    private async void Diagnose_Click(object sender, RoutedEventArgs e) =>
+        await GuardAsync("Diagnose connection", DiagOutput, async () => await DiagnoseBodyAsync(DiagOutput, clear: true));
+
+    /// <summary>Runs the wizard into an output box and keeps the result for the health report.</summary>
+    private async Task DiagnoseBodyAsync(OutputBox box, bool clear)
     {
-        await GuardAsync("Game region test", DiagOutput, async () =>
+        if (clear) box.Clear();
+        void Log(string s) => AppendLine(box, s);
+        Log("Checking each link of your connection: adapter, router, internet, DNS, websites (about 10 seconds)...");
+        Log("");
+        var steps = NetAnalysis.Normalize(await Troubleshoot.DiagnoseAsync(Log));
+        var verdict = NetAnalysis.Evaluate(steps);
+        _lastSteps = steps;
+        _lastVerdict = verdict;
+
+        Log("");
+        Log("@@HEAD|CONNECTION CHECK");
+        foreach (var s in steps)
         {
-            DiagOutput.Clear();
-            void Log(string s) => AppendLine(DiagOutput, s);
-            Log("Measuring the delay to data centers around the world (about 30-60 seconds). Please wait...");
-            Log("");
-            var results = await NetOps.TestRegionsAsync(Log);
+            string tag = s.State switch { StepState.Ok => "OK", StepState.Warn => "NOTE", StepState.Fail => "FAIL", _ => "SKIP" };
+            Log($"{tag}: {s.Title}  ·  {s.Detail}");
+        }
+        Log("");
+        Log("@@HEAD|" + (verdict.BrokenKey != null ? "WHERE IT BREAKS" : "RESULT"));
+        Log(verdict.Headline);
+        Log(verdict.Advice);
+    }
 
-            var ranked = results
-                .OrderBy(r => r.Ok == 0)
-                .ThenBy(r => r.MedianMs)
-                .ToList();
+    // ------------------------------------------------------------------ 1.3.0: traceroute
 
-            Log("");
-            Log("@@HEAD|GAME REGION RANKING · lowest delay first");
-            Log("Legend: ★ closest · green = under 80 ms · amber = under 150 ms · red = slow or unreachable");
-            double bestMs = ranked.Where(r => r.Ok > 0).Select(r => r.MedianMs).DefaultIfEmpty(1).Min();
-            for (int i = 0; i < ranked.Count; i++)
+    private async void Trace_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy)   // another job (maybe a running trace) owns the Stop button and the output box
+        {
+            MessageBox.Show("Another operation is still running. Please wait for it to finish.", "NETFORGE");
+            return;
+        }
+        string host = NetOps.CleanHostInput(PingHost.Text);
+        if (!NetOps.ValidHost(host)) { DiagOutput.Text = "Enter a valid hostname or IP address."; return; }
+        PingHost.Text = host;
+
+        var cts = new CancellationTokenSource();
+        _traceCts = cts;
+        TraceStopButton.IsEnabled = true;
+        try
+        {
+            await GuardAsync("Traceroute " + host, DiagOutput, async () =>
             {
-                var r = ranked[i];
-                string state = r.Ok == 0 ? "bad" : r.MedianMs <= 80 ? "ok" : r.MedianMs <= 150 ? "warn" : "bad";
-                int score = r.Ok == 0 ? 0 : (int)Math.Clamp(bestMs / r.MedianMs * 100, 5, 100);
-                string median = r.Ok > 0 ? $"{r.MedianMs:0} ms" : "no reply";
-                string best = r.Ok > 0 ? $"best {r.MinMs:0} ms" : "unreachable";
-                Log($"@@ROW|{i + 1}|{r.Name}|{median}|{best} · passed {r.Ok}/{r.Tries}|{score}|{state}");
-            }
+                DiagOutput.Clear();
+                void Log(string s) => AppendLine(DiagOutput, s);
+                Log($"Tracing the route to {host}: up to 30 routers, 3 probes each (about 15 to 60 seconds). Press Stop trace to end early.");
+                Log("");
+                Log("@@HEAD|ROUTE · one row per router on the way");
+                Log("Legend: green = under 40 ms · amber = under 100 ms · red = slower · * * * = that router does not answer probes (common, not a fault)");
 
-            var top = ranked.FirstOrDefault(r => r.Ok > 0);
-            Log("");
-            if (top == null)
-                Log("No region answered. Check your internet connection, firewall or VPN, then try again.");
-            else
+                TraceResult result;
+                try { result = await Troubleshoot.TracerouteAsync(host, hop => Log(HopRow(hop)), cts.Token); }
+                catch (OperationCanceledException) { Log(""); Log("Stopped."); return; }
+
+                _lastTrace = result;
+                Log("");
+                if (result.Reached)
+                    Log($"Reached {result.Host} ({result.Address}) in {result.Hops.Count} hops, {result.Hops[^1].MedianMs:0} ms.");
+                else
+                    Log($"NOTE: The trace ended at hop {result.Hops.Count} without reaching {result.Host}. The target may ignore ping, or a router on the path drops the probes.");
+
+                var jump = NetAnalysis.BiggestJump(result.Hops);
+                if (jump is { } j)
+                {
+                    // BiggestJump skips silent hops, so name the previous hop that actually answered.
+                    int before = result.Hops.Where(x => x.MedianMs.HasValue && x.Ttl < j.Ttl).Select(x => x.Ttl).DefaultIfEmpty(j.Ttl - 1).Max();
+                    Log($"NOTE: Latency jumps by about {j.JumpMs:0} ms at hop {j.Ttl} and stays high to the end, so the slowdown starts between hop {before} and hop {j.Ttl}.");
+                }
+                else if (result.Reached)
+                    Log("No lasting jump in latency along the path.");
+                Log("");
+                Log("Note: one slow router in the middle that recovers further on is normally a router giving ping low priority, not a real slowdown.");
+            });
+        }
+        finally
+        {
+            TraceStopButton.IsEnabled = false;
+            _traceCts = null;
+            cts.Dispose();
+        }
+    }
+
+    private void TraceStop_Click(object sender, RoutedEventArgs e) => StopTrace();
+
+    private void StopTrace()
+    {
+        try { _traceCts?.Cancel(); } catch (ObjectDisposedException) { }
+    }
+
+    /// <summary>One traceroute hop as an output-box ranking row (rank "01" so it never gets the "best" star).</summary>
+    private static string HopRow(TraceHop h)
+    {
+        string rank = h.Ttl.ToString("00");
+        if (h.MedianMs is not double ms) return $"@@ROW|{rank}|* * *|—|no reply to probes|0|warn";
+        string main = ms < 1 ? "<1 ms" : $"{ms:0} ms";
+        string state = ms <= 40 ? "ok" : ms <= 100 ? "warn" : "bad";
+        int score = (int)Math.Clamp(ms / 2.0, 5, 100);   // the bar grows with the delay
+        string extra = h.Replies == h.Sent ? "all probes replied" : $"{h.Replies}/{h.Sent} probes replied";
+        return $"@@ROW|{rank}|{h.Address ?? "?"}|{main}|{extra}|{score}|{state}";
+    }
+
+    // ------------------------------------------------------------------ 1.3.0: path MTU
+
+    private async void FindMtu_Click(object sender, RoutedEventArgs e)
+    {
+        string host = NetOps.CleanHostInput(MtuProbeHost.Text);
+        if (!NetOps.ValidHost(host)) { TcpOutput.Text = "Enter a valid hostname or IP address."; return; }
+        MtuProbeHost.Text = host;
+        string? adapter = MtuAdapter.SelectedItem as string;
+
+        await GuardAsync("Find path MTU", TcpOutput, async () =>
+        {
+            TcpOutput.Clear();
+            AppendLine(TcpOutput, $"Measuring the largest packet that reaches {host} without being split (about 10 to 30 seconds)...");
+            var r = await Troubleshoot.FindPathMtuAsync(host, adapter);
+            AppendLine(TcpOutput, "");
+            if (r.PathMtu is not int mtu)
             {
-                Log($"Closest region: {top.Name} ({top.MedianMs:0} ms).");
-                var next = ranked.Skip(1).FirstOrDefault(r => r.Ok > 0);
-                if (next != null) Log($"Runner-up: {next.Name} ({next.MedianMs:0} ms).");
+                AppendLine(TcpOutput, $"FAIL: {host} ({r.Address}) did not answer ping, so the path MTU cannot be measured. Try another target, such as 1.1.1.1.");
+                return;
             }
-            Log("");
-            Log("Note: these are cloud data centers (AWS regions), a guide to distance and routing quality. " +
-                "They are not your game's own servers, so use them to compare regions and spot a bad route, not as your exact in-game ping.");
+            _lastMtu = r;
+            AppendLine(TcpOutput, $"OK: Path MTU to {host} is {mtu} bytes");
+            AppendLine(TcpOutput, $"Target address: {r.Address}");
+            if (r.AdapterMtu is int cur) AppendLine(TcpOutput, $"Adapter MTU now: {cur}" + (adapter != null ? $" ({adapter})" : ""));
+            AppendLine(TcpOutput, "");
+            AppendLine(TcpOutput, NetAnalysis.MtuAdvice(mtu, r.AdapterMtu));
+            if (mtu < 1500 && (r.AdapterMtu == null || r.AdapterMtu > mtu))
+            {
+                MtuValue.Text = mtu.ToString();
+                AppendLine(TcpOutput, $"The MTU box above now holds {mtu}. Review it, then press Apply MTU only if you want to use it.");
+            }
+            AppendLine(TcpOutput, "");
+            AppendLine(TcpOutput, "Note: this measures the path to one target using ping. Other destinations can differ, and a target that blocks ping cannot be measured.");
         });
+    }
+
+    // ------------------------------------------------------------------ 1.3.0: bandwidth monitor
+
+    private void BwStart_Click(object sender, RoutedEventArgs e)
+    {
+        if (_bwTimer.IsEnabled) return;
+        if (BwAdapter.SelectedItem is not string name) { DiagOutput.Text = "Select a network adapter first."; return; }
+        var first = Troubleshoot.ReadBytes(name);
+        if (first == null) { DiagOutput.Text = $"Could not read the traffic counters of '{name}'."; return; }
+
+        var (rx, tx) = first.Value;
+        _bwAdapterName = name;
+        _bwPrevRx = _bwFirstRx = rx;
+        _bwPrevTx = _bwFirstTx = tx;
+        _bwPrevTime = DateTime.UtcNow;
+        _bwDown.Clear();
+        _bwUp.Clear();
+        _bwPeakDown = _bwPeakUp = 0;
+        BwStartButton.IsEnabled = false;
+        BwStopButton.IsEnabled = true;
+        BwAdapter.IsEnabled = false;
+        BwStats.Text = $"Watching {name}: waiting for the first second…";
+        DrawBandwidth();
+        _bwTimer.Start();
+        AppLog.Info("START bandwidth monitor " + name);
+    }
+
+    private void BwStop_Click(object sender, RoutedEventArgs e) => StopBandwidth();
+
+    private void StopBandwidth()
+    {
+        if (!_bwTimer.IsEnabled) return;
+        _bwTimer.Stop();
+        BwStartButton.IsEnabled = true;
+        BwStopButton.IsEnabled = false;
+        BwAdapter.IsEnabled = true;
+        BwStats.Text = "Stopped. " + BwStats.Text;
+    }
+
+    private void BwTick(object? sender, EventArgs e)
+    {
+        if (_bwAdapterName == null) return;
+        var now = Troubleshoot.ReadBytes(_bwAdapterName);
+        if (now == null) { BwStats.Text = $"Could not read '{_bwAdapterName}'. Is it still connected?"; return; }
+
+        var (rx, tx) = now.Value;
+        var t = DateTime.UtcNow;
+        double secs = (t - _bwPrevTime).TotalSeconds;
+        double down = NetAnalysis.BitsPerSecond(_bwPrevRx, rx, secs);
+        double up = NetAnalysis.BitsPerSecond(_bwPrevTx, tx, secs);
+        _bwPrevRx = rx;
+        _bwPrevTx = tx;
+        _bwPrevTime = t;
+
+        _bwDown.Add(down);
+        _bwUp.Add(up);
+        if (_bwDown.Count > MaxBwSamples) { _bwDown.RemoveAt(0); _bwUp.RemoveAt(0); }
+        _bwPeakDown = Math.Max(_bwPeakDown, down);
+        _bwPeakUp = Math.Max(_bwPeakUp, up);
+
+        BwStats.Text = $"↓ {NetAnalysis.FormatBits(down)}   ↑ {NetAnalysis.FormatBits(up)}   " +
+                       $"Peak ↓ {NetAnalysis.FormatBits(_bwPeakDown)} ↑ {NetAnalysis.FormatBits(_bwPeakUp)}   " +
+                       $"Since start ↓ {NetAnalysis.FormatBytes(Math.Max(0, rx - _bwFirstRx))} ↑ {NetAnalysis.FormatBytes(Math.Max(0, tx - _bwFirstTx))}";
+        if (BwCanvas.IsVisible) DrawBandwidth();   // nothing to draw while another page is showing
+    }
+
+    private void DrawBandwidth()
+    {
+        double w = BwCanvas.ActualWidth, h = BwCanvas.ActualHeight;
+        if (w < 40 || h < 40) return;
+        BwCanvas.Children.Clear();
+
+        double top = Math.Max(_bwDown.Count > 0 ? _bwDown.Max() : 0, _bwUp.Count > 0 ? _bwUp.Max() : 0);
+        double max = Math.Max(1e6, top * 1.25);   // never scale below 1 Mbps, so idle noise does not fill the graph
+
+        for (int i = 1; i <= 3; i++)
+        {
+            double y = h - (h - 6) * i / 4.0 - 3;
+            BwCanvas.Children.Add(new Line { X1 = 0, X2 = w, Y1 = y, Y2 = y, Stroke = GridBrush, StrokeThickness = 1 });
+            var label = new TextBlock { Text = NetAnalysis.FormatBits(max * i / 4.0), Foreground = LabelBrush, FontSize = 10 };
+            Canvas.SetLeft(label, 4);
+            Canvas.SetTop(label, y - 14);
+            BwCanvas.Children.Add(label);
+        }
+
+        void Series(List<double> data, Brush brush)
+        {
+            int n = data.Count;
+            if (n < 2) return;
+            double step = (w - 12) / (MaxBwSamples - 1);
+            var points = new PointCollection();
+            for (int i = 0; i < n; i++)
+                points.Add(new Point(w - 6 - (n - 1 - i) * step, h - 3 - Math.Min(data[i], max) / max * (h - 6)));
+            BwCanvas.Children.Add(new Polyline { Points = points, Stroke = brush, StrokeThickness = 2, StrokeLineJoin = PenLineJoin.Round });
+        }
+        Series(_bwDown, LineBrush);
+        Series(_bwUp, AppTheme.Brush("Good"));
+    }
+
+    // ------------------------------------------------------------------ 1.3.0: health report
+
+    private async void HealthReport_Click(object sender, RoutedEventArgs e)
+    {
+        bool fromOverview = ReferenceEquals(MainTabs.SelectedItem, MainTabs.Items[0]);
+        OutputBox output = fromOverview ? OverviewOutput : DiagOutput;
+
+        // Ask where to save first, so a cancelled dialog does not waste the connection check.
+        var dialog = new SaveFileDialog
+        {
+            Title = "Save network health report",
+            Filter = "HTML report (*.html)|*.html",
+            FileName = $"netforge_health_{DateTime.Now:yyyyMMdd_HHmmss}",
+            AddExtension = true
+        };
+        if (dialog.ShowDialog() != true) return;
+        string file = dialog.FileName;
+
+        await GuardAsync("Network health report", output, async () =>
+        {
+            output.Clear();
+            await DiagnoseBodyAsync(output, clear: false);
+
+            bool mask = HideIps.IsChecked == true;   // the Overview "Hide IP details" switch also covers the report
+            var steps = _lastSteps!.Select(s => mask ? s with { Detail = MaskText(s.Detail) } : s).ToList();
+            string html = NetAnalysis.BuildHealthReportHtml(
+                AppVersion,
+                Environment.MachineName, DateTime.Now, _lastVerdict!, steps, BuildReportSections(mask));
+            await Task.Run(() => File.WriteAllText(file, html, Encoding.UTF8));
+
+            AppendLine(output, "");
+            AppendLine(output, "OK: Report saved: " + file);
+            try { Process.Start(new ProcessStartInfo(file) { UseShellExecute = true }); }
+            catch (Exception ex) { AppendLine(output, "NOTE: Could not open the report automatically: " + ex.Message); }
+        });
+    }
+
+    /// <summary>Everything this session has measured, as plain-text sections. A section is left out when it was never run.</summary>
+    private List<ReportSection> BuildReportSections(bool mask)
+    {
+        string M(string s) => mask ? MaskText(s) : s;
+        var sections = new List<ReportSection>
+        {
+            new("Overview", new[]
+            {
+                $"Status: {StatusValue.Text}",
+                $"Ping to {M(_pingTarget)}: {LatencyValue.Text}",
+                $"DNS latency: {DnsLatencyValue.Text} ({M(DnsLatencyServer.Text)})"
+            })
+        };
+
+        var adapters = new List<string>();
+        foreach (var d in _lastDetails)
+        {
+            adapters.Add(d.Name + (d.IsPrimary ? "  (carries your internet)" : "") + (d.IsVirtual ? "  (virtual / VPN)" : ""));
+            adapters.Add("  " + d.Subtitle);
+            adapters.Add($"  IPv4 {M(d.Ip)}   Gateway {M(d.Gateway)}   Speed {d.Speed}");
+            adapters.Add($"  DNS IPv4: {M(d.Dns4)}   DNS IPv6: {M(d.Dns6)}");
+        }
+        sections.Add(new("Connected adapters", adapters));
+
+        if (_lastTrace is { } tr)
+        {
+            var lines = new List<string>
+            {
+                M($"Target: {tr.Host} ({tr.Address})"),
+                tr.Reached ? $"Reached in {tr.Hops.Count} hops" : "Did not reach the target"
+            };
+            foreach (var h in tr.Hops)
+            {
+                string time = h.MedianMs is double ms ? (ms < 1 ? "<1 ms" : $"{ms:0} ms") : "no reply";
+                lines.Add(M($"{h.Ttl,2}  {h.Address ?? "*",-16} {time,-9} {h.Replies}/{h.Sent}"));
+            }
+            if (NetAnalysis.BiggestJump(tr.Hops) is { } j)
+                lines.Add($"Latency jumps by about {j.JumpMs:0} ms at hop {j.Ttl} and stays high to the end.");
+            sections.Add(new("Traceroute (last run)", lines));
+        }
+
+        if (_lastMtu is { PathMtu: int pm } pr)
+        {
+            var lines = new List<string> { M($"Target: {pr.Host} ({pr.Address})"), $"Path MTU: {pm} bytes" };
+            if (pr.AdapterMtu is int am) lines.Add($"Adapter MTU at the time: {am}");
+            lines.Add(NetAnalysis.MtuAdvice(pm, pr.AdapterMtu));
+            sections.Add(new("Path MTU (last run)", lines));
+        }
+
+        if (_samples.Count > 0 && _liveSent > 0) sections.Add(new("Live ping (last run)", new[] { M(LiveStats.Text) }));
+        if (_bwDown.Count > 0) sections.Add(new("Bandwidth monitor (last run)", new[] { $"Adapter: {_bwAdapterName}", BwStats.Text.Replace("Stopped. ", "") }));
+        if (DnsPage.LastRankLines.Count > 0) sections.Add(new("DNS speed ranking (last run)", DnsPage.LastRankLines.Select(M).ToList()));
+        if (RegionPage.LastRankLines.Count > 0) sections.Add(new("Game region ranking (last run)", RegionPage.LastRankLines));
+        return sections;
     }
 
     // live ping ----------------------------------------------------------
@@ -1308,7 +1379,7 @@ public partial class MainWindow : Window
     private async void LiveStart_Click(object sender, RoutedEventArgs e)
     {
         if (_liveCts != null) return;
-        string host = PingHost.Text.Trim();
+        string host = NetOps.CleanHostInput(PingHost.Text);
         if (!NetOps.ValidHost(host)) { DiagOutput.Text = "Enter a valid hostname or IP address."; return; }
 
         _samples.Clear();

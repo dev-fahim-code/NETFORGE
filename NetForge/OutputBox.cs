@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Media;
 
 namespace NETFORGE;
@@ -43,6 +44,34 @@ public class OutputBox : RichTextBox
         Document.PagePadding = new Thickness(0);
     }
 
+    // ------------------------------------------------------------------ mouse wheel
+
+    /// <summary>
+    /// A RichTextBox inside a scrolling page swallows the mouse wheel even when it has nothing left to scroll, so the page
+    /// "sticks" while the pointer is over the output. When this box is already at its top or bottom (or is fully shown),
+    /// the wheel is handed on to the page behind it.
+    /// </summary>
+    protected override void OnPreviewMouseWheel(MouseWheelEventArgs e)
+    {
+        if (Template?.FindName("PART_ContentHost", this) is ScrollViewer inner && Parent is UIElement parent)
+        {
+            bool nothingToScroll = inner.ScrollableHeight <= 0;
+            bool atTop = e.Delta > 0 && inner.VerticalOffset <= 0;
+            bool atBottom = e.Delta < 0 && inner.VerticalOffset >= inner.ScrollableHeight - 0.5;
+            if (nothingToScroll || atTop || atBottom)
+            {
+                e.Handled = true;
+                parent.RaiseEvent(new MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta)
+                {
+                    RoutedEvent = UIElement.MouseWheelEvent,
+                    Source = this
+                });
+                return;
+            }
+        }
+        base.OnPreviewMouseWheel(e);
+    }
+
     // ------------------------------------------------------------------ TextBox-like API
 
     /// <summary>Plain text of everything shown (no markers), used by Copy and Save.</summary>
@@ -53,6 +82,39 @@ public class OutputBox : RichTextBox
     }
 
     public void Clear() => Reset();
+
+    /// <summary>True for the lines that mean "this run failed" (they turn the result banner red).</summary>
+    public static bool IsFailLine(string line) =>
+        line.StartsWith("ERROR:", StringComparison.Ordinal) || line.StartsWith("FAIL:", StringComparison.Ordinal) ||
+        line.StartsWith("No DNS server answered", StringComparison.Ordinal) ||
+        line.StartsWith("No region answered", StringComparison.Ordinal);
+
+    /// <summary>Copies the plain text of the output to the clipboard.</summary>
+    public void CopyToClipboard()
+    {
+        try { if (Text.Length > 0) Clipboard.SetText(Text); }
+        catch (Exception ex) { MessageBox.Show("Could not copy: " + ex.Message, "NETFORGE"); }
+    }
+
+    /// <summary>Save the output as a colour HTML report (default) or plain text.</summary>
+    public void SaveWithDialog(string page)
+    {
+        if (Text.Length == 0) { MessageBox.Show("There is nothing to save yet.", "NETFORGE"); return; }
+        var dialog = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "Save output",
+            Filter = "HTML report (*.html)|*.html|Text file (*.txt)|*.txt",
+            FileName = $"netforge_{page}_{DateTime.Now:yyyyMMdd_HHmmss}",
+            AddExtension = true
+        };
+        if (dialog.ShowDialog() != true) return;
+        try
+        {
+            bool plainText = dialog.FileName.EndsWith(".txt", StringComparison.OrdinalIgnoreCase);
+            File.WriteAllText(dialog.FileName, plainText ? Text : ToHtml("NETFORGE · " + page), Encoding.UTF8);
+        }
+        catch (Exception ex) { MessageBox.Show("Could not save: " + ex.Message, "NETFORGE"); }
+    }
 
     public new void AppendText(string text)
     {
@@ -117,7 +179,7 @@ public class OutputBox : RichTextBox
           .Append(border).Append(";border-radius:10px;padding:16px 18px}\n")
           .Append(".out p{margin:2px 0;white-space:pre-wrap;word-break:break-word}\n</style></head><body><div class=\"wrap\">\n")
           .Append("<h1>").Append(WebUtility.HtmlEncode(title)).Append("</h1>\n<div class=\"meta\">Created ")
-          .Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm")).Append(" on ").Append(WebUtility.HtmlEncode(Environment.MachineName))
+          .Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)).Append(" on ").Append(WebUtility.HtmlEncode(Environment.MachineName))
           .Append("</div>\n<div class=\"out\">\n");
 
         foreach (var p in Document.Blocks.OfType<Paragraph>())
@@ -153,10 +215,7 @@ public class OutputBox : RichTextBox
         Document.Blocks.Add(p);
         _plain.AppendLine(plain);
 
-        if (line.StartsWith("ERROR:", StringComparison.Ordinal) || line.StartsWith("FAIL:", StringComparison.Ordinal) ||
-            line.StartsWith("No DNS server answered", StringComparison.Ordinal) ||
-            line.StartsWith("No region answered", StringComparison.Ordinal))
-            HasFail = true;
+        if (IsFailLine(line)) HasFail = true;
     }
 
     private static Paragraph NewPara() => new() { Margin = new Thickness(0, 1, 0, 1) };

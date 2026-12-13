@@ -1,0 +1,18 @@
+<UserControl x:Class="NETFORGE.RegionTestView"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:local="clr-namespace:NETFORGE">
+ <Border Style="{StaticResource Card}">
+  <StackPanel>
+   <DockPanel>
+    <Button DockPanel.Dock="Right" Content="Run region test" Style="{StaticResource GreenButton}" Margin="0"
+      Command="{Binding RunCommand}"
+      ToolTip="Measures the delay to cloud data centers around the world (a guide to which region you reach fastest)."/>
+    <TextBlock Style="{StaticResource Section}" Text="Game region diagnostic" VerticalAlignment="Center"/>
+   </DockPanel>
+   <TextBlock Style="{StaticResource Hint}" Margin="4,4,0,0"
+     Text="Measures the delay to cloud data centers around the world (about 30-60 seconds), to show which region you reach fastest. These are not your game's own servers."/>
+   <local:OperationPanel DataContext="{Binding Operation}"/>
+  </StackPanel>
+ </Border>
+</UserControl>

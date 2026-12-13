@@ -1,0 +1,1132 @@
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,5 +1,26 @@
+ # Changelog
+ 
++## Unreleased
++New
++- **DNS manager: active DNS.** The page now reads which DNS servers the selected adapter uses right now and highlights them: a green "ACTIVE NOW" card (provider name, IPv4 and IPv6 servers, set by hand or from your router) and an ACTIVE badge on the matching entry of the provider list.
++- **DNS manager: Custom DNS section.** Always visible (no longer hidden behind a "Custom" entry): primary and secondary IPv4 and IPv6, with **Apply custom DNS**, **Save servers** and **Clear**. Applying still makes a backup first and works with Undo.
++- **Progress display** for **Find fastest DNS** and the **Game region test**: an animated spinner, the current stage, a progress bar and percent. The per-server "Testing..." / "Skipping..." lines moved behind a **See more** link (closed by default); the ranking stays in view and the page scrolls to it.
++- **Game region test** now has its own card on the Diagnostics page, with the progress and results right under the button instead of at the bottom of the page.
++- **Settings** is grouped into Appearance, Overview, Backups and data, Updates, Maintenance and About. Every option is saved the moment you change it; **Reset settings** applies the defaults immediately (no restart).
++- **Check for updates** (Settings > Updates): compares your version with the latest GitHub release. It runs only when you press the button; there is no start-up or background check, and nothing is downloaded.
++- **Export backups and settings** (Settings > Backups and data): packs restore points and settings into one zip.
++- **Uninstall** (Settings > Maintenance): offers to export your backups first, then removes the program, settings, backups, logs, unpacked temp files and shortcuts. DNS and adapter settings you applied are left as they are.
++
++Fixed
++- The output box no longer traps the mouse wheel: when it has nothing left to scroll, the page scrolls instead.
++- After an operation, the output is scrolled into view on every page (it used to happen only on the Overview).
++- `settings.json` is written to a temporary file and renamed, so a crash cannot leave it half-written.
++
++Changed
++- The DNS manager, the game region card and Settings moved out of `MainWindow` into their own UserControls and view models (`Views/`, `ViewModels/`, `Services/`).
++- Tests: version comparison, provider matching and the uninstall plan are pure code and unit tested.
++- PRIVACY.md and README describe the update-check button.
++
+ ## 1.3.0: Troubleshooting release
+ New
+ - **Diagnose my connection** (Diagnostics page): checks adapter, router, internet (by IP), DNS and websites in turn and tells you in plain words where the chain breaks first and what to try. A router or network that only ignores ping is shown as a note, not an outage.
+--- a/NetForge.Tests/NetForge.Tests.csproj
++++ b/NetForge.Tests/NetForge.Tests.csproj
+@@ -18,6 +18,10 @@
+     <!-- The validator and the troubleshooting logic (NetAnalysis) are pure code, so it is compiled into the tests directly instead of referencing the WPF app. -->
+     <Compile Include="..\NetForge\BackupValidator.cs" Link="BackupValidator.cs" />
+     <Compile Include="..\NetForge\NetAnalysis.cs" Link="NetAnalysis.cs" />
++    <!-- Update check, DNS matching and the uninstall plan are pure code too (no WPF), so they are compiled in directly as well. -->
++    <Compile Include="..\NetForge\Services\ReleaseVersion.cs" Link="ReleaseVersion.cs" />
++    <Compile Include="..\NetForge\Services\DnsMatch.cs" Link="DnsMatch.cs" />
++    <Compile Include="..\NetForge\Services\UninstallPlan.cs" Link="UninstallPlan.cs" />
+     <None Include="TestData\real-dumps\*" CopyToOutputDirectory="PreserveNewest" />
+   </ItemGroup>
+ 
+--- a/NetForge/AppSettings.cs
++++ b/NetForge/AppSettings.cs
+@@ -51,8 +51,19 @@
+         try
+         {
+             Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
++            // Write to a temporary file and rename it, so a crash or power cut can never leave a half-written settings.json.
++            string temp = FilePath + ".tmp";
++            File.WriteAllText(temp, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
++            File.Move(temp, FilePath, overwrite: true);
+         }
+         catch (Exception ex) { AppLog.Error("Could not save settings: " + ex.Message); }
+     }
++
++    /// <summary>Puts every option back to its default, in this same object (other code holds a reference to it).</summary>
++    public void ResetToDefaults()
++    {
++        var defaults = new AppSettings();
++        foreach (var property in typeof(AppSettings).GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
++            if (property.CanWrite) property.SetValue(this, property.GetValue(defaults));
++    }
+ }
+--- a/NetForge/MainWindow.xaml
++++ b/NetForge/MainWindow.xaml
+@@ -201,72 +201,7 @@
+ 
+    <!-- ============================== DNS ============================== -->
+    <TabItem Header="DNS Manager">
+-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+-     <Grid Margin="0,0,10,0" MinHeight="{Binding ViewportHeight, RelativeSource={RelativeSource AncestorType=ScrollViewer}}">
+-      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*" MinHeight="150"/></Grid.RowDefinitions>
+-      <StackPanel Grid.Row="0">
+-       <TextBlock Style="{StaticResource PageTitle}" Text="DNS manager"/>
+-       <TextBlock Style="{StaticResource Hint}" Text="Pick an adapter and a provider. Applying needs administrator permission and saves a backup first."/>
+-
+-       <Border Style="{StaticResource Card}">
+-        <StackPanel>
+-         <TextBlock Style="{StaticResource Label}" Text="Network adapter"/>
+-         <ComboBox x:Name="DnsAdapter"/>
+-         <TextBlock Style="{StaticResource Label}" Text="Provider  (what each one is best for is shown beside its name)"/>
+-         <ComboBox x:Name="DnsProvider" SelectionChanged="DnsProvider_Changed"/>
+-         <TextBlock x:Name="DnsProviderNote" Style="{StaticResource Hint}" Margin="4,4,4,2"/>
+-         <CheckBox x:Name="DnsDoh" Content="Encrypted DNS (DoH) - Windows 11, built-in providers only"/>
+-         <StackPanel x:Name="CustomDnsPanel" Visibility="Collapsed">
+-          <Grid>
+-           <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+-           <StackPanel Grid.Column="0">
+-            <TextBlock Style="{StaticResource Label}" Text="Custom primary IPv4"/>
+-            <TextBox x:Name="DnsPrimary" Text="" ToolTip="Example: 1.1.1.1"/>
+-           </StackPanel>
+-           <StackPanel Grid.Column="1">
+-            <TextBlock Style="{StaticResource Label}" Text="Custom secondary IPv4 (optional)"/>
+-            <TextBox x:Name="DnsSecondary" Text="" ToolTip="Example: 1.0.0.1"/>
+-           </StackPanel>
+-          </Grid>
+-          <Grid>
+-           <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+-           <StackPanel Grid.Column="0">
+-            <TextBlock Style="{StaticResource Label}" Text="Custom primary IPv6 (optional)"/>
+-            <TextBox x:Name="DnsPrimary6" Text="" ToolTip="Example: 2606:4700:4700::1111"/>
+-           </StackPanel>
+-           <StackPanel Grid.Column="1">
+-            <TextBlock Style="{StaticResource Label}" Text="Custom secondary IPv6 (optional)"/>
+-            <TextBox x:Name="DnsSecondary6" Text="" ToolTip="Example: 2606:4700:4700::1001"/>
+-           </StackPanel>
+-          </Grid>
+-          <TextBlock Style="{StaticResource Hint}" Margin="4,2,4,0"
+-            Text="Fill in IPv4, IPv6 or both. Whatever you leave empty is not changed. Type plain addresses: no [brackets], no /64, no %zone."/>
+-         </StackPanel>
+-         <WrapPanel Margin="0,8,0,0">
+-          <Button Content="Apply DNS" Style="{StaticResource PrimaryButton}" Click="ApplyDns_Click"/>
+-          <Button Content="Restore automatic DNS" Click="AutoDns_Click"/>
+-          <Button Content="Show current DNS" Click="ShowDns_Click"/>
+-         </WrapPanel>
+-        </StackPanel>
+-       </Border>
+-
+-       <Border Style="{StaticResource Card}">
+-        <StackPanel>
+-         <TextBlock Style="{StaticResource Section}" Text="Find the fastest DNS"/>
+-         <TextBlock Style="{StaticResource Hint}" Margin="4,2,0,6"
+-           Text="Tests your current DNS and every built-in provider with real lookups. It only auto-selects a provider that blocks nothing or only malware."/>
+-         <TextBlock Style="{StaticResource Label}" Text="Extra servers to test (optional, IPv4 or IPv6, separated by commas)"/>
+-         <TextBox x:Name="DnsExtra" Text=""/>
+-         <CheckBox x:Name="DnsIpv6" Content="Also test IPv6 servers (only if your internet supports IPv6)"/>
+-         <WrapPanel Margin="0,4,0,0">
+-          <Button Content="Find fastest DNS" Style="{StaticResource GreenButton}" Click="BestDns_Click"/>
+-         </WrapPanel>
+-        </StackPanel>
+-       </Border>
+-      </StackPanel>
+-      <local:OutputBox x:Name="DnsOutput" Grid.Row="1" Margin="4,0,4,4"/>
+-     </Grid>
+-    </ScrollViewer>
++    <local:DnsManagerView x:Name="DnsPage"/>
+    </TabItem>
+ 
+    <!-- ============================== Adapter Tuning ============================== -->
+@@ -387,14 +322,14 @@
+          <WrapPanel Margin="0,6,0,0">
+           <Button Content="Run 20-packet test" Style="{StaticResource PrimaryButton}" Click="Ping_Click"/>
+           <Button Content="Test default gateway" Click="GatewayPing_Click"/>
+-          <Button Content="Test game regions" Style="{StaticResource GreenButton}" Click="Regions_Click"
+-            ToolTip="Measures the delay to cloud data centers around the world (a guide to which region you reach fastest)."/>
+           <Button Content="Traceroute" Click="Trace_Click"
+             ToolTip="Shows every router between you and the host, with the delay at each one."/>
+           <Button x:Name="TraceStopButton" Content="Stop trace" IsEnabled="False" Click="TraceStop_Click"/>
+          </WrapPanel>
+         </StackPanel>
+        </Border>
++       <!-- Game region diagnostic: its own card with progress and results right below the button -->
++       <local:RegionTestView x:Name="RegionPage"/>
+        <Border Style="{StaticResource Card}">
+         <StackPanel>
+          <DockPanel>
+@@ -465,77 +400,7 @@
+ 
+    <!-- ============================== Settings ============================== -->
+    <TabItem Header="Settings">
+-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+-     <StackPanel Margin="0,0,10,0">
+-      <TextBlock Style="{StaticResource PageTitle}" Text="Settings"/>
+-      <TextBlock Style="{StaticResource Hint}" Text="NETFORGE remembers your window size, your dark or light choice and your last choices on this PC."/>
+-
+-      <Border Style="{StaticResource Card}">
+-       <StackPanel>
+-        <TextBlock Style="{StaticResource Section}" Text="Appearance"/>
+-        <TextBlock Style="{StaticResource Label}" Text="Theme"/>
+-        <ComboBox x:Name="ThemeBox" Width="140" HorizontalAlignment="Left" SelectionChanged="ThemeBox_Changed">
+-         <ComboBoxItem Content="Dark"/>
+-         <ComboBoxItem Content="Light"/>
+-        </ComboBox>
+-       </StackPanel>
+-      </Border>
+-
+-      <Border Style="{StaticResource Card}">
+-       <StackPanel>
+-        <TextBlock Style="{StaticResource Section}" Text="Overview auto refresh"/>
+-        <TextBlock Style="{StaticResource Hint}" Margin="4,2,0,6" Text="Switch auto refresh on or off with the check box on the Overview page. Here you choose how often it runs."/>
+-        <TextBlock Style="{StaticResource Label}" Text="Seconds between refreshes (2 to 3600), then press Enter"/>
+-        <TextBox x:Name="RefreshSecondsBox" Width="140" HorizontalAlignment="Left" MaxLength="4"
+-          KeyDown="RefreshSeconds_KeyDown" LostFocus="RefreshSeconds_LostFocus"/>
+-        <TextBlock x:Name="RefreshSecondsNote" Style="{StaticResource Hint}" Margin="4,4,0,0" Text=""/>
+-       </StackPanel>
+-      </Border>
+-
+-      <Border Style="{StaticResource Card}">
+-       <StackPanel>
+-        <TextBlock Style="{StaticResource Section}" Text="Backups"/>
+-        <TextBlock Style="{StaticResource Label}" Text="Keep the newest backups (older ones are deleted automatically when NETFORGE starts)"/>
+-        <ComboBox x:Name="KeepBackups" Width="140" HorizontalAlignment="Left" SelectionChanged="KeepBackups_Changed">
+-         <ComboBoxItem Content="10"/>
+-         <ComboBoxItem Content="30"/>
+-         <ComboBoxItem Content="50"/>
+-         <ComboBoxItem Content="100"/>
+-        </ComboBox>
+-       </StackPanel>
+-      </Border>
+-
+-      <Border Style="{StaticResource Card}">
+-       <StackPanel>
+-        <TextBlock Style="{StaticResource Section}" Text="Files"/>
+-        <TextBlock Style="{StaticResource Hint}" Margin="4,2,0,6" Text="Everything NETFORGE saves lives in %LOCALAPPDATA%\NETFORGE."/>
+-        <WrapPanel>
+-         <Button Content="Open log file" Click="OpenLog_Click"/>
+-         <Button Content="Open backup folder" Click="OpenBackup_Click"/>
+-         <Button Content="Open data folder" Click="OpenData_Click"/>
+-        </WrapPanel>
+-       </StackPanel>
+-      </Border>
+-
+-      <Border Style="{StaticResource Card}">
+-       <StackPanel>
+-        <TextBlock Style="{StaticResource Section}" Text="Saved settings"/>
+-        <TextBlock Style="{StaticResource Hint}" Margin="4,2,0,6" Text="Forget the saved window position, adapters and options. Takes effect the next time you start NETFORGE."/>
+-        <WrapPanel>
+-         <Button Content="Reset saved settings" Click="ResetSettings_Click"/>
+-        </WrapPanel>
+-       </StackPanel>
+-      </Border>
+-
+-      <Border Style="{StaticResource Card}">
+-       <StackPanel>
+-        <TextBlock Style="{StaticResource Section}" Text="About"/>
+-        <TextBlock x:Name="AboutText" Style="{StaticResource Hint}" Margin="4,4,0,0"
+-          Text="It does not run in the background and has no tray icon, startup task, service or telemetry. Closing the window exits the app. DNS can change how fast names are looked up, but it does not directly lower game-server ping."/>
+-       </StackPanel>
+-      </Border>
+-     </StackPanel>
+-    </ScrollViewer>
++    <local:SettingsView x:Name="SettingsPage"/>
+    </TabItem>
+    </TabControl>
+   </Grid>
+--- a/NetForge/MainWindow.xaml.cs
++++ b/NetForge/MainWindow.xaml.cs
+@@ -53,8 +53,6 @@
+     private DiagVerdict? _lastVerdict;
+     private TraceResult? _lastTrace;
+     private PathMtuResult? _lastMtu;
+-    private List<string> _lastDnsRank = [];
+-    private List<string> _lastRegionRank = [];
+     private CancellationTokenSource? _traceCts;
+ 
+     // bandwidth monitor (only ticks while you have started it)
+@@ -73,14 +71,12 @@
+     private static Brush LabelBrush => AppTheme.Brush("TextFaint");
+ 
+     /// <summary>The version from NETFORGE.csproj (&lt;Version&gt;), so the title, About text and report never disagree with it.</summary>
+-    private static string AppVersion =>
+-        System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "?";
++    private static string AppVersion => AppInfo.Version;
+ 
+     public MainWindow()
+     {
+         InitializeComponent();
+         Title = "NETFORGE " + AppVersion;
+-        AboutText.Text = "NETFORGE " + AppVersion + ". " + AboutText.Text;
+         FontFamily = AppFonts.Ui;                 // embedded font (falls back to Segoe UI)
+         LogoImage.Source = LoadLogo();
+         ApplyWindowSettings();
+@@ -89,17 +85,11 @@
+         AdminButton.Visibility = NetOps.IsAdmin() ? Visibility.Collapsed : Visibility.Visible;
+ 
+         RecentList.ItemsSource = _recent;
+-        foreach (var box in new[] { OverviewOutput, DnsOutput, TuneOutput, TcpOutput, DiagOutput, BackupOutput })
++        foreach (var box in new[] { OverviewOutput, TuneOutput, TcpOutput, DiagOutput, BackupOutput })
+             AddOutputTools(box);
+ 
+-        if (!NetOps.SupportsDoh())
+-        {
+-            DnsDoh.IsEnabled = false;
+-            DnsDoh.ToolTip = "Encrypted DNS (DoH) needs Windows 11.";
+-        }
+-        FillProviderList();
++        InitializePages();
+         RestoreControlsFromSettings();
+-        UpdateDohAvailability();
+ 
+         PingCanvas.SizeChanged += (_, _) => DrawGraph();
+         BwCanvas.SizeChanged += (_, _) => DrawBandwidth();
+@@ -177,20 +167,7 @@
+ 
+     private void RestoreControlsFromSettings()
+     {
+-        if (_settings.DnsProvider != null)
+-        {
+-            var item = DnsProvider.Items.OfType<ComboBoxItem>().FirstOrDefault(c => c.Tag as string == _settings.DnsProvider);
+-            if (item != null) DnsProvider.SelectedItem = item;
+-        }
+-        if (DnsProvider.SelectedIndex < 0 && DnsProvider.Items.Count > 0) DnsProvider.SelectedIndex = 0;
+-        DnsPrimary.Text = _settings.CustomPrimary ?? "";
+-        DnsSecondary.Text = _settings.CustomSecondary ?? "";
+-        DnsPrimary6.Text = _settings.CustomPrimary6 ?? "";
+-        DnsSecondary6.Text = _settings.CustomSecondary6 ?? "";
+-        DnsExtra.Text = _settings.ExtraDnsServers ?? "";
+         if (!string.IsNullOrWhiteSpace(_settings.PingHost)) PingHost.Text = _settings.PingHost;
+-        DnsDoh.IsChecked = _settings.UseDoh && NetOps.SupportsDoh();
+-        DnsIpv6.IsChecked = _settings.TestIpv6;
+ 
+         string savedPing = NetOps.CleanHostInput(_settings.OverviewPingTarget ?? "");
+         _pingTarget = NetOps.ValidHost(savedPing) ? savedPing : DefaultPingTarget;
+@@ -198,16 +175,11 @@
+         AutoRefresh.IsChecked = _settings.AutoRefresh;
+         int secs = Math.Clamp(_settings.RefreshSeconds, 2, 3600);
+         _settings.RefreshSeconds = secs;
+-        RefreshSecondsBox.Text = secs.ToString();
+         _autoTimer.Interval = TimeSpan.FromSeconds(secs);
+         HideIps.IsChecked = _settings.HideIps;
+-        ThemeBox.SelectedIndex = AppTheme.IsDark ? 0 : 1;
+ 
+         int tab = _settings.SelectedTab;
+         NavList.SelectedIndex = tab >= 0 && tab < NavList.Items.Count ? tab : 0;
+-
+-        var keepItem = KeepBackups.Items.OfType<ComboBoxItem>().FirstOrDefault(c => c.Content as string == _settings.KeepBackups.ToString());
+-        KeepBackups.SelectedItem = keepItem ?? KeepBackups.Items[1];
+     }
+ 
+     private void SaveSettings()
+@@ -222,21 +194,12 @@
+             _settings.Maximized = WindowState == WindowState.Maximized;
+             _settings.SelectedTab = MainTabs.SelectedIndex;
+             _settings.Theme = AppTheme.IsDark ? "Dark" : "Light";
+-            _settings.DnsAdapter = DnsAdapter.SelectedItem as string ?? _settings.DnsAdapter;
+             _settings.TuneAdapter = TuneAdapter.SelectedItem as string ?? _settings.TuneAdapter;
+             _settings.MtuAdapter = MtuAdapter.SelectedItem as string ?? _settings.MtuAdapter;
+-            _settings.DnsProvider = (DnsProvider.SelectedItem as ComboBoxItem)?.Tag as string;
+-            _settings.CustomPrimary = DnsPrimary.Text;
+-            _settings.CustomSecondary = DnsSecondary.Text;
+-            _settings.CustomPrimary6 = DnsPrimary6.Text;
+-            _settings.CustomSecondary6 = DnsSecondary6.Text;
+             _settings.OverviewPingTarget = _pingTarget;
+             _settings.AutoRefresh = AutoRefresh.IsChecked == true;
+             _settings.HideIps = HideIps.IsChecked == true;
+-            _settings.ExtraDnsServers = DnsExtra.Text;
+             _settings.PingHost = PingHost.Text;
+-            _settings.UseDoh = DnsDoh.IsChecked == true;
+-            _settings.TestIpv6 = DnsIpv6.IsChecked == true;
+             _settings.Save();
+         }
+         catch (Exception ex) { AppLog.Error("SaveSettings: " + ex.Message); }
+@@ -244,10 +207,9 @@
+ 
+     // ------------------------------------------------------------------ theme
+ 
+-    private void ThemeBox_Changed(object sender, SelectionChangedEventArgs e)
++    /// <summary>Applies the dark or light theme to the live window (called when Settings changes it).</summary>
++    private void ApplyTheme(bool dark)
+     {
+-        if (!IsLoaded || ThemeBox.SelectedIndex < 0) return;   // fires while the window is loading
+-        bool dark = ThemeBox.SelectedIndex == 0;
+         if (dark == AppTheme.IsDark) return;
+         AppTheme.Apply(dark);
+         ApplyTitleBar(dark);
+@@ -257,6 +219,70 @@
+         _ = RefreshAllAsync(quiet: true);   // re-colours the status and latency values
+     }
+ 
++    // ------------------------------------------------------------------ pages (DNS Manager, game region test, Settings)
++
++    /// <summary>
++    /// The DNS Manager, the game region card and Settings are separate UserControls with their own view models.
++    /// This is all MainWindow does for them: hand over the shared settings and the busy gate, and react to a few events.
++    /// </summary>
++    private void InitializePages()
++    {
++        var context = new PageContext
++        {
++            Settings = _settings,
++            RunGuarded = RunGuardedAsync,
++            AddRecent = AddRecent,
++            NetworkChanged = () => _ = RefreshAllAsync(quiet: true)
++        };
++        DnsPage.Initialize(context);
++        RegionPage.Initialize(context);
++        SettingsPage.Initialize(context);
++
++        var settings = SettingsPage.ViewModel!;
++        settings.ThemeChanged += ApplyTheme;
++        settings.RefreshIntervalChanged += secs => _autoTimer.Interval = TimeSpan.FromSeconds(secs);
++        settings.SettingsReset += ApplyResetSettings;
++        settings.UninstallStarted += () => _skipSaveOnClose = true;   // the app is about to be removed: do not write settings.json again
++    }
++
++    /// <summary>The same "one operation at a time" gate as GuardAsync, for the pages that show their own progress.</summary>
++    private async Task<bool> RunGuardedAsync(string action, Func<Task<bool>> work)
++    {
++        if (_busy)
++        {
++            MessageBox.Show("Another operation is still running. Please wait for it to finish.", "NETFORGE");
++            return false;
++        }
++        _busy = true;
++        Mouse.OverrideCursor = Cursors.Wait;
++        AppLog.Info("START " + action);
++        bool ok = false;
++        try { ok = await work(); }
++        finally
++        {
++            _busy = false;
++            Mouse.OverrideCursor = null;
++        }
++        AppLog.Info((ok ? "DONE  " : "FAIL  ") + action);
++        AddRecent(action + (ok ? "  ·  done" : "  ·  failed"));
++        return ok;
++    }
++
++    /// <summary>After "Reset settings": _settings already holds the defaults, so show them in the live window right away.</summary>
++    private void ApplyResetSettings()
++    {
++        string savedPing = NetOps.CleanHostInput(_settings.OverviewPingTarget ?? "");
++        _pingTarget = NetOps.ValidHost(savedPing) ? savedPing : DefaultPingTarget;
++        PingTargetBox.Text = _pingTarget;
++        AutoRefresh.IsChecked = _settings.AutoRefresh;
++        HideIps.IsChecked = _settings.HideIps;
++        _autoTimer.Interval = TimeSpan.FromSeconds(Math.Clamp(_settings.RefreshSeconds, 2, 3600));
++        if (!string.IsNullOrWhiteSpace(_settings.PingHost)) PingHost.Text = _settings.PingHost;
++        ApplyTheme(!string.Equals(_settings.Theme, "Light", StringComparison.OrdinalIgnoreCase));
++        DnsPage.ReloadFromSettings();
++        AddRecent("Settings reset to defaults");
++    }
++
+     /// <summary>The logo for the sidebar: the largest picture inside netforge_app.ico.</summary>
+     private static ImageSource? LoadLogo()
+     {
+@@ -302,34 +328,6 @@
+         catch (Exception ex) { MessageBox.Show("Could not copy: " + ex.Message, "NETFORGE"); }
+     }
+ 
+-    // ------------------------------------------------------------------ auto refresh interval (Settings)
+-
+-    private void RefreshSeconds_KeyDown(object sender, KeyEventArgs e)
+-    {
+-        if (e.Key != Key.Enter) return;
+-        ApplyRefreshSeconds();
+-        e.Handled = true;
+-    }
+-
+-    private void RefreshSeconds_LostFocus(object sender, RoutedEventArgs e) => ApplyRefreshSeconds();
+-
+-    private void ApplyRefreshSeconds()
+-    {
+-        if (!int.TryParse(RefreshSecondsBox.Text.Trim(), out int secs) || secs < 2 || secs > 3600)
+-        {
+-            RefreshSecondsNote.Text = "Enter a whole number from 2 to 3600.";
+-            RefreshSecondsNote.Foreground = ErrorText;
+-            return;
+-        }
+-        RefreshSecondsBox.Text = secs.ToString();
+-        RefreshSecondsNote.Text = $"Auto refresh runs every {secs} s.";
+-        RefreshSecondsNote.Foreground = MutedText;
+-        if (secs == _settings.RefreshSeconds) return;
+-        _settings.RefreshSeconds = secs;
+-        _autoTimer.Interval = TimeSpan.FromSeconds(secs);
+-        _settings.Save();
+-    }
+-
+     // ------------------------------------------------------------------ helpers
+ 
+     /// <summary>
+@@ -361,7 +359,7 @@
+             }
+ 
+             var names = _adapters.Select(a => a.Name).ToList();
+-            SetItems(DnsAdapter, names, primary?.Name, _settings.DnsAdapter);
++            DnsPage.SetAdapters(names, primary?.Name);
+             SetItems(TuneAdapter, names, primary?.Name, _settings.TuneAdapter);
+             SetItems(MtuAdapter, names, primary?.Name, _settings.MtuAdapter);
+             SetItems(BwAdapter, names, primary?.Name, null);
+@@ -780,7 +778,7 @@
+         _busy = true;
+         Mouse.OverrideCursor = Cursors.Wait;
+         AppLog.Info("START " + action);
+-        if (ReferenceEquals(output, OverviewOutput)) OverviewOutput.BringIntoView();   // the output box sits below the cards: scroll to it
++        RevealOutput(output);   // the output box sits below the cards: scroll so the result is not left off-screen
+         try
+         {
+             await work();
+@@ -799,10 +797,13 @@
+         {
+             _busy = false;
+             Mouse.OverrideCursor = null;
+-            if (ReferenceEquals(output, OverviewOutput)) OverviewOutput.BringIntoView();
++            RevealOutput(output);
+         }
+     }
+ 
++    /// <summary>Scrolls the page so the output box (with its Copy / Save / Clear bar) is in view.</summary>
++    private static void RevealOutput(OutputBox output) => ((output.Parent as FrameworkElement) ?? output).BringIntoView();
++
+     /// <summary>Runs blocking work on a background thread so the window never freezes.</summary>
+     private Task RunAsync(string action, OutputBox output, Func<string> work,
+         string busyText = "Working… (approve the UAC prompt if it appears)") =>
+@@ -876,16 +877,6 @@
+         catch (Exception ex) { MessageBox.Show("Could not open Windows Network Settings: " + ex.Message, "NETFORGE"); }
+     }
+ 
+-    private void OpenLog_Click(object sender, RoutedEventArgs e)
+-    {
+-        try
+-        {
+-            if (!File.Exists(AppLog.LogFile)) AppLog.Info("Log opened.");
+-            Process.Start(new ProcessStartInfo(AppLog.LogFile) { UseShellExecute = true });
+-        }
+-        catch (Exception ex) { MessageBox.Show("Could not open the log: " + ex.Message, "NETFORGE"); }
+-    }
+-
+     private void AdminButton_Click(object sender, RoutedEventArgs e)
+     {
+         if (!Confirm("Restart NETFORGE as administrator?\n\nWindows asks for permission once. After that NETFORGE won't ask again before each change.")) return;
+@@ -931,37 +922,6 @@
+         }
+     }
+ 
+-    private void OpenData_Click(object sender, RoutedEventArgs e)
+-    {
+-        try
+-        {
+-            string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NETFORGE");
+-            Directory.CreateDirectory(dir);
+-            Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
+-        }
+-        catch (Exception ex) { MessageBox.Show("Could not open the data folder: " + ex.Message, "NETFORGE"); }
+-    }
+-
+-    private void KeepBackups_Changed(object sender, SelectionChangedEventArgs e)
+-    {
+-        if (KeepBackups?.SelectedItem is ComboBoxItem { Content: string text } && int.TryParse(text, out int n))
+-            _settings.KeepBackups = n;
+-    }
+-
+-    private void ResetSettings_Click(object sender, RoutedEventArgs e)
+-    {
+-        if (!Confirm("Forget the saved window position, adapters and options?\n\nBackups and the log are not touched.")) return;
+-        try
+-        {
+-            string file = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NETFORGE", "settings.json");
+-            if (File.Exists(file)) File.Delete(file);
+-            _skipSaveOnClose = true; // otherwise closing the window would write them again
+-            AddRecent("Saved settings reset");
+-            MessageBox.Show("Saved settings were reset. They take effect the next time you start NETFORGE.", "NETFORGE");
+-        }
+-        catch (Exception ex) { MessageBox.Show("Could not reset the settings: " + ex.Message, "NETFORGE"); }
+-    }
+-
+     private void OpenBackup_Click(object sender, RoutedEventArgs e)
+     {
+         try
+@@ -997,215 +957,6 @@
+         await RunAsync("Restore backup", BackupOutput, () => NetOps.RestoreBackup(file));
+     }
+ 
+-    // ------------------------------------------------------------------ DNS
+-
+-    /// <summary>Builds the Provider dropdown: "Name  ·  Best for ..." for each provider. The plain name is kept in Tag.</summary>
+-    private void FillProviderList()
+-    {
+-        DnsProvider.Items.Clear();
+-        DnsProvider.Items.Add(new ComboBoxItem
+-        {
+-            Content = NetOps.AutomaticKey + "  ·  Best for your router's own DNS (default)",
+-            Tag = NetOps.AutomaticKey,
+-            ToolTip = "Uses the DNS servers your router or internet provider hands out."
+-        });
+-        foreach (var p in NetOps.Providers)
+-            DnsProvider.Items.Add(new ComboBoxItem { Content = p.Label, Tag = p.Key, ToolTip = p.Note });
+-        DnsProvider.Items.Add(new ComboBoxItem
+-        {
+-            Content = NetOps.CustomKey + "  ·  Best for your own servers (IPv4 and/or IPv6)",
+-            Tag = NetOps.CustomKey,
+-            ToolTip = "Type your own DNS servers, IPv4, IPv6 or both."
+-        });
+-        DnsProvider.SelectedIndex = 0;
+-    }
+-
+-    private string SelectedProviderKey() => (DnsProvider.SelectedItem as ComboBoxItem)?.Tag as string ?? NetOps.AutomaticKey;
+-
+-    private ComboBoxItem? ProviderItem(string key) =>
+-        DnsProvider.Items.OfType<ComboBoxItem>().FirstOrDefault(c => c.Tag as string == key);
+-
+-    private void DnsProvider_Changed(object sender, SelectionChangedEventArgs e) => UpdateDohAvailability();
+-
+-    private void UpdateDohAvailability()
+-    {
+-        if (DnsDoh == null || DnsProvider == null || CustomDnsPanel == null || DnsProviderNote == null) return; // fires while the window is still loading
+-        string provider = SelectedProviderKey();
+-        CustomDnsPanel.Visibility = provider == NetOps.CustomKey ? Visibility.Visible : Visibility.Collapsed;
+-
+-        var info = NetOps.GetProvider(provider);
+-        bool win11 = NetOps.SupportsDoh();
+-        bool usable = win11 && info?.DohTemplate != null;
+-        DnsDoh.IsEnabled = usable;
+-        if (!usable) DnsDoh.IsChecked = false;
+-        DnsDoh.ToolTip = !win11 ? "Encrypted DNS (DoH) needs Windows 11."
+-            : info == null ? "Encrypted DNS (DoH) works with the built-in providers, not with Automatic or Custom."
+-            : info.DohTemplate == null ? info.Key + " has no free encrypted-DNS address, so it can only be used as normal DNS."
+-            : "Also switch on encrypted DNS (DoH) for this provider.";
+-
+-        DnsProviderNote.Text = provider == NetOps.AutomaticKey ? "Uses whatever DNS servers your router or internet provider hands out (DHCP)."
+-            : provider == NetOps.CustomKey ? "Type your own servers below: IPv4, IPv6 or both. Anything you leave empty is not changed."
+-            : info == null ? ""
+-            : info.Note + "\nIPv4: " + string.Join(", ", info.V4) + "     IPv6: " + (info.V6.Length > 0 ? string.Join(", ", info.V6) : "none");
+-    }
+-
+-    private async void ApplyDns_Click(object sender, RoutedEventArgs e)
+-    {
+-        if (Selected(DnsAdapter, DnsOutput) is not string adapter) return;
+-        string provider = SelectedProviderKey();
+-        DnsPlan plan;
+-        try
+-        {
+-            plan = NetOps.PlanDns(provider, DnsPrimary.Text, DnsSecondary.Text, DnsDoh.IsChecked == true,
+-                DnsPrimary6.Text, DnsSecondary6.Text);
+-        }
+-        catch (Exception ex) { DnsOutput.Text = Describe(ex); return; }
+-
+-        if (!Confirm($"Apply {plan.Label} DNS to '{adapter}'? A backup is created first. Your network may briefly reconnect.")) return;
+-        await RunAsync("Apply DNS " + plan.Label, DnsOutput, () => NetOps.ApplyDns(adapter, plan));
+-    }
+-
+-    private async void AutoDns_Click(object sender, RoutedEventArgs e)
+-    {
+-        if (Selected(DnsAdapter, DnsOutput) is not string adapter) return;
+-        if (!Confirm($"Restore automatic (DHCP) DNS for '{adapter}'? A backup is created first.")) return;
+-        var plan = NetOps.PlanDns(NetOps.AutomaticKey, "", "");
+-        await RunAsync("Restore automatic DNS", DnsOutput, () => NetOps.ApplyDns(adapter, plan));
+-    }
+-
+-    private async void ShowDns_Click(object sender, RoutedEventArgs e)
+-    {
+-        if (Selected(DnsAdapter, DnsOutput) is not string adapter) return;
+-        await RunAsync("Show DNS", DnsOutput, () => NetOps.ShowDns(adapter), "Reading DNS settings…");
+-    }
+-
+-    private async void BestDns_Click(object sender, RoutedEventArgs e)
+-    {
+-        string? adapter = DnsAdapter.SelectedItem as string;
+-        string extraText = DnsExtra.Text;
+-        bool testV6 = DnsIpv6.IsChecked == true;
+-        bool wantDoh = DnsDoh.IsChecked == true;
+-        string? autoPick = null;   // set when a built-in provider wins
+-        double autoMs = 0;
+-
+-        await GuardAsync("Find fastest DNS", DnsOutput, async () =>
+-        {
+-            DnsOutput.Clear();
+-            void Log(string s) => AppendLine(DnsOutput, s);
+-
+-            var servers = NetOps.PresetServers().ToList();
+-            string? current = adapter != null ? NetOps.CurrentDnsV4(adapter) : null;
+-            if (current != null && servers.All(s => s.Ip != current)) servers.Insert(0, ("Your current DNS", current));
+-
+-            foreach (string part in extraText.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+-            {
+-                if (NetOps.TryNormalizeIPv4(part, out string v4))
+-                {
+-                    if (servers.All(s => s.Ip != v4)) servers.Add(("Custom " + v4, v4));
+-                }
+-                else if (NetOps.TryNormalizeIPv6(part, out string v6))
+-                {
+-                    if (servers.All(s => s.Ip != v6)) servers.Add(("Custom " + v6 + " (IPv6)", v6));
+-                }
+-                else Log($"Ignored '{part}': not a valid IPv4 or IPv6 address.");
+-            }
+-            if (testV6) servers.AddRange(NetOps.PresetServersV6());
+-
+-            Log($"Testing {servers.Count} DNS servers: 24 real lookups + 3 pings each (up to about {servers.Count * 4} seconds). Please wait...");
+-            Log("");
+-            var results = await NetOps.BenchmarkDnsAsync(servers, Log);
+-
+-            var ranked = results
+-                .OrderBy(r => r.Sent == 0 || (double)r.Ok / r.Sent < 0.9)   // unreliable servers last
+-                .ThenBy(r => r.Ok == 0 ? double.MaxValue : r.MedianMs)
+-                .ToList();
+-            _lastDnsRank = ranked.Select((r, i) => DnsRankLine(i, r)).ToList();   // kept for the health report
+-
+-            Log("");
+-            Log("@@HEAD|DNS RANKING · fastest first (real lookup time)");
+-            Log("Legend: ★ best · green = fast · amber = okay · red = slow or failed");
+-            double bestMs = ranked.Where(r => r.Ok > 0).Select(r => r.MedianMs).DefaultIfEmpty(1).Min();
+-            for (int i = 0; i < ranked.Count; i++)
+-            {
+-                var r = ranked[i];
+-                bool dead = r.Ok == 0;
+-                string lookup = r.Ok > 0 ? $"{r.MedianMs:0.0} ms" : r.Sent == 0 ? "skipped" : "no reply";
+-                string ping = r.PingMs >= 0 ? $"{r.PingMs:0} ms" : "blocked";
+-                string success = r.Sent == 0 ? "-" : $"{r.Ok}/{r.Sent}";
+-                string state = dead ? "bad" : (double)r.Ok / r.Sent < 0.9 ? "warn" : r.MedianMs <= 30 ? "ok" : r.MedianMs <= 80 ? "warn" : "bad";
+-                int score = dead ? 0 : (int)Math.Clamp(bestMs / r.MedianMs * 100, 5, 100);
+-                Log($"@@ROW|{i + 1}|{r.Name}|{lookup}|ping {ping} · passed {success}|{score}|{state}");
+-            }
+-            if (ranked.Any(r => r.Name.EndsWith("(IPv6)") && r.Ok == 0))
+-                Log("(IPv6 servers with 'no reply' are normal if your internet connection has no IPv6.)");
+-
+-            // Only IPv4 servers can be applied by the DNS tab, so the winner is picked from those.
+-            // A provider that blocks ads or adult sites is never selected automatically: that should be your choice.
+-            static bool Neutral(DnsBenchResult r) => (NetOps.GetProvider(r.Name)?.Filter ?? DnsFilter.None) <= DnsFilter.Malware;
+-            var fastestOverall = ranked.FirstOrDefault(r => !r.Name.EndsWith("(IPv6)") && r.Ok > 0);
+-            var best = ranked.FirstOrDefault(r => !r.Name.EndsWith("(IPv6)") && r.Ok > 0 && Neutral(r));
+-            Log("");
+-            if (best == null)
+-            {
+-                Log("No DNS server answered. Check your internet connection, firewall or VPN, then try again.");
+-                return;
+-            }
+-
+-            Log($"Fastest: {best.Name} ({best.MedianMs:0.0} ms per lookup).");
+-            if (fastestOverall != null && fastestOverall != best)
+-                Log($"Fastest overall was {fastestOverall.Name} ({fastestOverall.MedianMs:0.0} ms), but it blocks ads or adult sites, so it was not selected for you. Pick it yourself if you want that filtering.");
+-
+-            if (best.Name == "Your current DNS")
+-            {
+-                Log("Your current DNS is already the fastest, so no change is needed.");
+-            }
+-            else if (best.Name.StartsWith("Custom "))
+-            {
+-                var custom = ProviderItem(NetOps.CustomKey);
+-                if (custom != null) DnsProvider.SelectedItem = custom;
+-                DnsPrimary.Text = best.Ip;
+-                DnsSecondary.Text = "";
+-                Log($"'Custom' with {best.Ip} is now selected. Press 'Apply DNS' to use it.");
+-            }
+-            else
+-            {
+-                var item = ProviderItem(best.Name);
+-                if (item != null) DnsProvider.SelectedItem = item;
+-                Log($"'{best.Name}' is now selected in the Provider box.");
+-                autoPick = best.Name;
+-                autoMs = best.MedianMs;
+-            }
+-            Log("");
+-            Log("Notes: results vary a little each run, so test 2-3 times. This measures speed only. " +
+-                "Providers marked Security, Family or Ads (and Quad9, AdGuard, OpenDNS, DNS4EU) block some domains, " +
+-                "which plain Cloudflare, Google, Control D, DNS.SB and NextDNS do not. " +
+-                "A faster DNS does not lower in-game ping.");
+-        });
+-
+-        // Automatic pick: offer to apply the winner right away (never forced: you confirm first).
+-        if (autoPick != null && adapter != null &&
+-            Confirm($"Fastest DNS found: {autoPick} ({autoMs:0.0} ms per lookup).\n\nApply it to '{adapter}' now? A backup is created first, and 'Undo last change' can reverse it."))
+-        {
+-            DnsPlan plan;
+-            try
+-            {
+-                bool doh = wantDoh && NetOps.SupportsDoh() && NetOps.HasDoh(autoPick);
+-                plan = NetOps.PlanDns(autoPick, "", "", doh);
+-            }
+-            catch (Exception ex) { AppendLine(DnsOutput, Describe(ex)); return; }
+-
+-            await GuardAsync("Apply DNS " + plan.Label, DnsOutput, async () =>
+-            {
+-                AppendLine(DnsOutput, "");
+-                AppendLine(DnsOutput, "@@HEAD|APPLYING " + plan.Label + " DNS TO " + adapter);
+-                AppendLine(DnsOutput, "Working… (approve the UAC prompt if it appears)");
+-                string result = await Task.Run(() => NetOps.ApplyDns(adapter, plan));
+-                AppendLine(DnsOutput, result);
+-            });
+-            _ = RefreshAllAsync(quiet: true);
+-        }
+-    }
+-
+     // ------------------------------------------------------------------ adapter tuning
+ 
+     private void TuneAdapter_Changed(object sender, SelectionChangedEventArgs e)
+@@ -1288,52 +1039,6 @@
+         catch (Exception ex) { DiagOutput.Text = Describe(ex); }
+     }
+ 
+-    private async void Regions_Click(object sender, RoutedEventArgs e)
+-    {
+-        await GuardAsync("Game region test", DiagOutput, async () =>
+-        {
+-            DiagOutput.Clear();
+-            void Log(string s) => AppendLine(DiagOutput, s);
+-            Log("Measuring the delay to data centers around the world (about 30-60 seconds). Please wait...");
+-            Log("");
+-            var results = await NetOps.TestRegionsAsync(Log);
+-
+-            var ranked = results
+-                .OrderBy(r => r.Ok == 0)
+-                .ThenBy(r => r.MedianMs)
+-                .ToList();
+-            _lastRegionRank = ranked.Select((r, i) => RegionRankLine(i, r)).ToList();   // kept for the health report
+-
+-            Log("");
+-            Log("@@HEAD|GAME REGION RANKING · lowest delay first");
+-            Log("Legend: ★ closest · green = under 80 ms · amber = under 150 ms · red = slow or unreachable");
+-            double bestMs = ranked.Where(r => r.Ok > 0).Select(r => r.MedianMs).DefaultIfEmpty(1).Min();
+-            for (int i = 0; i < ranked.Count; i++)
+-            {
+-                var r = ranked[i];
+-                string state = r.Ok == 0 ? "bad" : r.MedianMs <= 80 ? "ok" : r.MedianMs <= 150 ? "warn" : "bad";
+-                int score = r.Ok == 0 ? 0 : (int)Math.Clamp(bestMs / r.MedianMs * 100, 5, 100);
+-                string median = r.Ok > 0 ? $"{r.MedianMs:0} ms" : "no reply";
+-                string best = r.Ok > 0 ? $"best {r.MinMs:0} ms" : "unreachable";
+-                Log($"@@ROW|{i + 1}|{r.Name}|{median}|{best} · passed {r.Ok}/{r.Tries}|{score}|{state}");
+-            }
+-
+-            var top = ranked.FirstOrDefault(r => r.Ok > 0);
+-            Log("");
+-            if (top == null)
+-                Log("No region answered. Check your internet connection, firewall or VPN, then try again.");
+-            else
+-            {
+-                Log($"Closest region: {top.Name} ({top.MedianMs:0} ms).");
+-                var next = ranked.Skip(1).FirstOrDefault(r => r.Ok > 0);
+-                if (next != null) Log($"Runner-up: {next.Name} ({next.MedianMs:0} ms).");
+-            }
+-            Log("");
+-            Log("Note: these are cloud data centers (AWS regions), a guide to distance and routing quality. " +
+-                "They are not your game's own servers, so use them to compare regions and spot a bad route, not as your exact in-game ping.");
+-        });
+-    }
+-
+     // ------------------------------------------------------------------ 1.3.0: diagnose wizard
+ 
+     private async void Diagnose_Click(object sender, RoutedEventArgs e) =>
+@@ -1664,24 +1369,11 @@
+ 
+         if (_samples.Count > 0 && _liveSent > 0) sections.Add(new("Live ping (last run)", new[] { M(LiveStats.Text) }));
+         if (_bwDown.Count > 0) sections.Add(new("Bandwidth monitor (last run)", new[] { $"Adapter: {_bwAdapterName}", BwStats.Text.Replace("Stopped. ", "") }));
+-        if (_lastDnsRank.Count > 0) sections.Add(new("DNS speed ranking (last run)", _lastDnsRank.Select(M).ToList()));
+-        if (_lastRegionRank.Count > 0) sections.Add(new("Game region ranking (last run)", _lastRegionRank));
++        if (DnsPage.LastRankLines.Count > 0) sections.Add(new("DNS speed ranking (last run)", DnsPage.LastRankLines.Select(M).ToList()));
++        if (RegionPage.LastRankLines.Count > 0) sections.Add(new("Game region ranking (last run)", RegionPage.LastRankLines));
+         return sections;
+     }
+ 
+-    private static string DnsRankLine(int index, DnsBenchResult r)
+-    {
+-        string lookup = r.Ok > 0 ? $"{r.MedianMs:0.0} ms" : r.Sent == 0 ? "skipped" : "no reply";
+-        string passed = r.Sent == 0 ? "-" : $"{r.Ok}/{r.Sent}";
+-        return $"{index + 1,2}  {r.Name,-26} {lookup,-10} passed {passed}";
+-    }
+-
+-    private static string RegionRankLine(int index, RegionResult r)
+-    {
+-        string median = r.Ok > 0 ? $"{r.MedianMs:0} ms" : "no reply";
+-        return $"{index + 1,2}  {r.Name,-24} {median,-9} passed {r.Ok}/{r.Tries}";
+-    }
+-
+     // live ping ----------------------------------------------------------
+ 
+     private async void LiveStart_Click(object sender, RoutedEventArgs e)
+--- a/NetForge/NetOps.cs
++++ b/NetForge/NetOps.cs
+@@ -36,6 +36,9 @@
+ 
+ public record ProfileTarget(string[] Names, string[] Values);
+ 
++/// <summary>The DNS servers an adapter uses right now. StaticV4/StaticV6: true = typed in by hand, false = handed out by the router (DHCP), null = could not tell.</summary>
++public record ActiveDnsInfo(string Adapter, string[] V4, string[] V6, bool? StaticV4, bool? StaticV6);
++
+ public record DnsBenchResult(string Name, string Ip, int Sent, int Ok, double MedianMs, double AvgMs, double PingMs);
+ 
+ public record RegionResult(string Name, string Host, int Tries, int Ok, double MedianMs, double MinMs);
+@@ -978,6 +981,47 @@
+         return null;
+     }
+ 
++    /// <summary>
++    /// The DNS servers an adapter is really using (IPv4 and IPv6) and whether they were set by hand or come from the
++    /// router. Reads only; needs no administrator rights. Returns null if the adapter cannot be found.
++    /// </summary>
++    public static ActiveDnsInfo? DetectDns(string adapter)
++    {
++        try
++        {
++            foreach (var n in NetworkInterface.GetAllNetworkInterfaces())
++            {
++                if (n.Name != adapter) continue;
++                var dns = n.GetIPProperties().DnsAddresses;
++                string[] v4 = dns.Where(d => d.AddressFamily == AddressFamily.InterNetwork).Select(d => d.ToString()).ToArray();
++                string[] v6 = dns
++                    .Where(d => d.AddressFamily == AddressFamily.InterNetworkV6 && !d.IsIPv6SiteLocal)   // fec0:: = placeholder, not a real server
++                    .Select(d => d.ToString())
++                    .Select(t => t.Contains('%') ? t[..t.IndexOf('%')] : t)                              // drop the zone id (fe80::1%12)
++                    .ToArray();
++                return new ActiveDnsInfo(adapter, v4, v6, HasManualDns(n.Id, "Tcpip"), HasManualDns(n.Id, "Tcpip6"));
++            }
++        }
++        catch (Exception ex) { AppLog.Error("Detect DNS: " + ex.Message); }
++        return null;
++    }
++
++    /// <summary>
++    /// True when DNS servers were typed in by hand for this adapter (Windows then stores them as "NameServer" under the
++    /// adapter's id); false when they come from the router; null when the registry could not be read.
++    /// </summary>
++    private static bool? HasManualDns(string interfaceId, string stack)
++    {
++        try
++        {
++            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
++                @"SYSTEM\CurrentControlSet\Services\" + stack + @"\Parameters\Interfaces\" + interfaceId);
++            if (key == null) return null;
++            return !string.IsNullOrWhiteSpace(key.GetValue("NameServer") as string);
++        }
++        catch { return null; }
++    }
++
+     /// <summary>One ICMP echo; returns the round-trip time in ms, or null if there was no reply.</summary>
+     public static async Task<long?> QuickPingAsync(string host, int timeoutMs = 1500)
+     {
+@@ -1073,16 +1117,21 @@
+ 
+     /// <summary>
+     /// Tests each DNS server with real lookups (3 rounds x 8 popular sites) plus 3 pings.
+-    /// Needs no administrator rights. Call from the UI thread; <paramref name="log"/> runs there too.
++    /// Needs no administrator rights. Call from the UI thread; <paramref name="log"/> and <paramref name="progress"/> run there too.
++    /// <paramref name="progress"/> gets (servers finished, servers in total, the server about to be tested).
+     /// </summary>
+     public static async Task<List<DnsBenchResult>> BenchmarkDnsAsync(
+-        IEnumerable<(string Name, string Ip)> servers, Action<string> log, int rounds = 3, int timeoutMs = 2000)
++        IEnumerable<(string Name, string Ip)> servers, Action<string> log, int rounds = 3, int timeoutMs = 2000,
++        Action<int, int, string>? progress = null)
+     {
++        var list = servers.ToList();
+         var results = new List<DnsBenchResult>();
+         int v6InARow = 0;          // IPv6 servers in a row that did not answer at all
+         bool skipV6 = false;
+-        foreach (var (name, ipText) in servers)
++        int finished = 0;          // counted at the top of the loop, so the "continue" paths below need no bookkeeping
++        foreach (var (name, ipText) in list)
+         {
++            progress?.Invoke(finished++, list.Count, name);
+             var ip = IPAddress.Parse(ipText);
+             bool isV6 = ip.AddressFamily == AddressFamily.InterNetworkV6;
+             if (isV6 && skipV6)
+@@ -1134,6 +1183,7 @@
+             results.Add(new DnsBenchResult(name, ipText, sent, times.Count, Median(times),
+                 times.Count > 0 ? times.Average() : 0, rtts.Count > 0 ? rtts.Average() : -1));
+         }
++        progress?.Invoke(list.Count, list.Count, "");
+         return results;
+     }
+ 
+@@ -1176,11 +1226,15 @@
+         catch (ObjectDisposedException) { return null; }
+     }
+ 
+-    public static async Task<List<RegionResult>> TestRegionsAsync(Action<string> log, int attempts = 4, int timeoutMs = 1500)
++    /// <summary><paramref name="progress"/> gets (regions finished, regions in total, the region about to be tested).</summary>
++    public static async Task<List<RegionResult>> TestRegionsAsync(Action<string> log, int attempts = 4, int timeoutMs = 1500,
++        Action<int, int, string>? progress = null)
+     {
+         var results = new List<RegionResult>();
++        int finished = 0;
+         foreach (var (name, host) in GameRegions)
+         {
++            progress?.Invoke(finished++, GameRegions.Length, name);
+             log($"Testing {name} ...");
+             await TcpConnectAsync(host, 443, 3000); // warm-up: resolves the name, not counted
+ 
+@@ -1196,6 +1250,7 @@
+             results.Add(new RegionResult(name, host, tries, times.Count, Median(times),
+                 times.Count > 0 ? times.Min() : 0));
+         }
++        progress?.Invoke(GameRegions.Length, GameRegions.Length, "");
+         return results;
+     }
+ 
+--- a/NetForge/OutputBox.cs
++++ b/NetForge/OutputBox.cs
+@@ -4,6 +4,7 @@
+ using System.Windows;
+ using System.Windows.Controls;
+ using System.Windows.Documents;
++using System.Windows.Input;
+ using System.Windows.Media;
+ 
+ namespace NETFORGE;
+@@ -43,6 +44,34 @@
+         Document.PagePadding = new Thickness(0);
+     }
+ 
++    // ------------------------------------------------------------------ mouse wheel
++
++    /// <summary>
++    /// A RichTextBox inside a scrolling page swallows the mouse wheel even when it has nothing left to scroll, so the page
++    /// "sticks" while the pointer is over the output. When this box is already at its top or bottom (or is fully shown),
++    /// the wheel is handed on to the page behind it.
++    /// </summary>
++    protected override void OnPreviewMouseWheel(MouseWheelEventArgs e)
++    {
++        if (Template?.FindName("PART_ContentHost", this) is ScrollViewer inner && Parent is UIElement parent)
++        {
++            bool nothingToScroll = inner.ScrollableHeight <= 0;
++            bool atTop = e.Delta > 0 && inner.VerticalOffset <= 0;
++            bool atBottom = e.Delta < 0 && inner.VerticalOffset >= inner.ScrollableHeight - 0.5;
++            if (nothingToScroll || atTop || atBottom)
++            {
++                e.Handled = true;
++                parent.RaiseEvent(new MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta)
++                {
++                    RoutedEvent = UIElement.MouseWheelEvent,
++                    Source = this
++                });
++                return;
++            }
++        }
++        base.OnPreviewMouseWheel(e);
++    }
++
+     // ------------------------------------------------------------------ TextBox-like API
+ 
+     /// <summary>Plain text of everything shown (no markers), used by Copy and Save.</summary>
+@@ -54,6 +83,39 @@
+ 
+     public void Clear() => Reset();
+ 
++    /// <summary>True for the lines that mean "this run failed" (they turn the result banner red).</summary>
++    public static bool IsFailLine(string line) =>
++        line.StartsWith("ERROR:", StringComparison.Ordinal) || line.StartsWith("FAIL:", StringComparison.Ordinal) ||
++        line.StartsWith("No DNS server answered", StringComparison.Ordinal) ||
++        line.StartsWith("No region answered", StringComparison.Ordinal);
++
++    /// <summary>Copies the plain text of the output to the clipboard.</summary>
++    public void CopyToClipboard()
++    {
++        try { if (Text.Length > 0) Clipboard.SetText(Text); }
++        catch (Exception ex) { MessageBox.Show("Could not copy: " + ex.Message, "NETFORGE"); }
++    }
++
++    /// <summary>Save the output as a colour HTML report (default) or plain text.</summary>
++    public void SaveWithDialog(string page)
++    {
++        if (Text.Length == 0) { MessageBox.Show("There is nothing to save yet.", "NETFORGE"); return; }
++        var dialog = new Microsoft.Win32.SaveFileDialog
++        {
++            Title = "Save output",
++            Filter = "HTML report (*.html)|*.html|Text file (*.txt)|*.txt",
++            FileName = $"netforge_{page}_{DateTime.Now:yyyyMMdd_HHmmss}",
++            AddExtension = true
++        };
++        if (dialog.ShowDialog() != true) return;
++        try
++        {
++            bool plainText = dialog.FileName.EndsWith(".txt", StringComparison.OrdinalIgnoreCase);
++            File.WriteAllText(dialog.FileName, plainText ? Text : ToHtml("NETFORGE · " + page), Encoding.UTF8);
++        }
++        catch (Exception ex) { MessageBox.Show("Could not save: " + ex.Message, "NETFORGE"); }
++    }
++
+     public new void AppendText(string text)
+     {
+         if (string.IsNullOrEmpty(text)) return;
+@@ -153,10 +215,7 @@
+         Document.Blocks.Add(p);
+         _plain.AppendLine(plain);
+ 
+-        if (line.StartsWith("ERROR:", StringComparison.Ordinal) || line.StartsWith("FAIL:", StringComparison.Ordinal) ||
+-            line.StartsWith("No DNS server answered", StringComparison.Ordinal) ||
+-            line.StartsWith("No region answered", StringComparison.Ordinal))
+-            HasFail = true;
++        if (IsFailLine(line)) HasFail = true;
+     }
+ 
+     private static Paragraph NewPara() => new() { Margin = new Thickness(0, 1, 0, 1) };
+--- a/PRIVACY.md
++++ b/PRIVACY.md
+@@ -1,6 +1,6 @@
+ # Privacy
+ 
+-NETFORGE does not collect, store or send personal data to the author or to anyone else. It has no telemetry, no analytics, no accounts, no ads and no automatic update check. It makes no web (HTTP) requests.
++NETFORGE does not collect, store or send personal data to the author or to anyone else. It has no telemetry, no analytics, no accounts, no ads and no automatic update check. It makes no web (HTTP) request on its own. The one exception is **Settings > Check for updates**, which only runs when you press that button (see below).
+ 
+ ## What stays on your PC
+ Everything NETFORGE saves is in `%LOCALAPPDATA%\NETFORGE`:
+@@ -17,6 +17,8 @@
+ - **Overview:** a ping and a DNS test while the Overview page is open, every 10 seconds by default (you can change the interval in Settings or switch it off). The ping goes to the target you choose (default 1.1.1.1). The DNS test asks the DNS server your PC already uses to look up a few popular websites.
+ - **Find fastest DNS:** DNS lookups of a few popular websites, plus pings, sent to each built-in provider and to any servers you type. Each provider sees these lookups like any other DNS request.
+ - **Game region test:** opens a connection to public Amazon Web Services endpoints (port 443) to measure delay. No data is exchanged.
++- **Check for updates (Settings):** only when you press the button, NETFORGE sends one HTTPS request to `api.github.com` asking for the latest release of this project. The request carries a standard `User-Agent: NETFORGE/<version>` header and nothing else about you or your PC; GitHub sees your IP address like any website you visit. The answer is compared with the version you run. Nothing is downloaded or installed, and nothing is stored. There is no timer and no check at start-up.
++- **Uninstall (Settings):** makes no network request. It removes the program, `%LOCALAPPDATA%\NETFORGE` (settings, backups, logs), the files a single-file EXE unpacks into `%TEMP%\.net\NETFORGE`, and the Start menu / Desktop shortcuts named NETFORGE, after offering to export your backups.
+ - **Diagnostics:** ping, live ping, traceroute and the TCP / MTU page's **Find path MTU** send pings to the host you type (traceroute pings it with short lifetimes, so the routers on the way see them too). **Diagnose my connection** pings your router, then 1.1.1.1 (and 8.8.8.8 if 1.1.1.1 does not answer), looks up example.com, sends a few direct DNS lookups of popular websites to your DNS server and opens a connection to example.com on port 443. No data is exchanged on that connection.
+ - **Live bandwidth monitor:** reads the traffic counters of your own adapter. It sends nothing.
+ 
+--- a/README.md
++++ b/README.md
+@@ -24,7 +24,7 @@
+ You can also read the source here and build it yourself (see below).
+ 
+ ## Updating
+-NETFORGE does not check for updates by itself (it makes no web requests), so look for new versions yourself:
++NETFORGE never checks for updates by itself. You can press **Settings > Check for updates** (one request to GitHub, only when you click it), or look for new versions yourself:
+ 
+ 1. Your current version is shown in the window title and under **Settings > About**.
+ 2. Open the [**Releases page**](https://github.com/dev-fahim-code/NETFORGE/releases/latest). If the number there is higher than yours, there is a new release. `CHANGELOG.md` lists what changed.
+@@ -35,12 +35,12 @@
+ 
+ ## Modules
+ - **Overview:** status, an **interactive network map** (This PC > adapters > router > Internet / DNS, with live latency and moving traffic dots), every connected adapter (Ethernet and Wi-Fi), a changeable ping target and **DNS latency** (auto refresh, interval set in Settings), IP / gateway / IPv4 and IPv6 DNS servers per adapter with **Copy** buttons and a **Hide IP details** switch, recent operations. Quick actions: flush DNS, create backup, **health report**, **Undo last change**, renew connection, full network reset.
+-- **DNS Manager:** DHCP reset, 15 built-in providers with a "Best for" note (Cloudflare, Google, Control D, DNS.SB, NextDNS, Quad9, OpenDNS, DNS4EU, AdGuard, CleanBrowsing and filtered variants), custom IPv4 and IPv6 DNS, optional **encrypted DNS (DoH, Windows 11)**, current DNS view, and **Find fastest DNS** (real lookups + ping; add your own servers; optional IPv6).
++- **DNS Manager:** DHCP reset, 15 built-in providers with a "Best for" note (Cloudflare, Google, Control D, DNS.SB, NextDNS, Quad9, OpenDNS, DNS4EU, AdGuard, CleanBrowsing and filtered variants), an always-visible **Custom DNS** section (IPv4 and IPv6, apply and save), optional **encrypted DNS (DoH, Windows 11)**, the **active DNS** of the selected adapter highlighted (also marked in the provider list), and **Find fastest DNS** (real lookups + ping; add your own servers; optional IPv6) with a progress bar and the detailed log behind a **See more** link.
+ - **Adapter Tuning:** conservative Ethernet and Wi-Fi profiles. Preview shows current -> new values and a summary before anything changes.
+ - **TCP / MTU:** read TCP settings, safe baseline, restore Windows defaults, optional IPv4 MTU, and **Find path MTU** (measures the largest packet that gets through; Apply MTU warns before you set a value above it).
+ - **Diagnostics:** **Diagnose my connection** wizard (adapter > router > internet > DNS > websites, says where it breaks first), **traceroute** with per-hop latency, 20-packet ping, gateway test, **live ping graph** (lag spikes, loss, jitter), **live bandwidth monitor** per adapter, **game region test** (delay to data centers worldwide), and a one-file **network health report** (HTML) with every result from the session.
+ - **Backup & Restore:** automatic backups, Undo, restore a chosen file, delete old backups.
+-- **Settings:** **Dark / Light theme**, auto refresh interval, how many backups to keep, open log / backup / data folder, reset saved settings.
++- **Settings:** grouped into Appearance, Overview, Backups and data, Updates, Maintenance and About. Changes are saved as you make them. **Dark / Light theme**, auto refresh interval, how many backups to keep, open log / backup / data folder, **export backups and settings** (zip), **Check for updates** (only when you press it), **Reset settings** (applies at once) and **Uninstall** (offers a backup first, then removes the program, settings, backups, logs and shortcuts).
+ 
+ Every output box is colour-coded (green = done, amber = note, red = error) with a result banner, and has **Copy / Save... / Clear** buttons above it. **Save...** writes a colour HTML report or a plain text file.
+ 
+@@ -62,7 +62,7 @@
+ ## Install (optional)
+ ```powershell
+ .\install.ps1      # copies the EXE to %LOCALAPPDATA%\Programs\NETFORGE + Start menu/Desktop shortcuts
+-.\uninstall.ps1    # removes it (add -RemoveData to also delete backups, log and settings)
++.\uninstall.ps1    # removes it (add -RemoveData to also delete backups, log and settings). Settings > Uninstall in the app does the same and offers to export your backups first.
+ ```
+ 
+ ## Running
+@@ -94,13 +94,13 @@
+ - DNS, adapter, TCP, MTU, reset and restore actions create a backup first, inside the same elevated step.
+ - The elevated script is verified by SHA-256 before it runs, so it cannot be swapped after creation.
+ - Restore and Undo check the backup file first and refuse one that contains anything other than network interface settings. A refused file changes nothing.
+-- No automatic tuning on launch. No background activity after closing the window. No telemetry. No automatic updates.
++- No automatic tuning on launch. No background activity after closing the window. No telemetry. No automatic update checks or downloads.
+ 
+ ## Report a bug
+ Open an [issue](../../issues/new/choose). Please include your NETFORGE version, your Windows version and the log (Settings > Open log file). Remove anything you do not want to share, such as IP addresses.
+ 
+ ## Privacy
+-No telemetry, no accounts, no web requests. Everything NETFORGE saves stays in `%LOCALAPPDATA%\NETFORGE`. See [PRIVACY.md](PRIVACY.md) for exactly what it does on the network.
++No telemetry, no accounts, no background web requests (the only web request is the **Check for updates** button, and only when you press it). Everything NETFORGE saves stays in `%LOCALAPPDATA%\NETFORGE`. See [PRIVACY.md](PRIVACY.md) for exactly what it does on the network.
+ 
+ ## License
+ MIT License, Copyright (c) 2026 dev-fahim-code. See the `LICENSE` file.

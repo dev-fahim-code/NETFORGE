@@ -1,0 +1,58 @@
+NETFORGE update: DNS manager, progress display, Settings, update check, clean uninstall
+=========================================================================================
+
+This zip holds ONLY the files that changed or are new, in the same folder layout as your
+repository (NETFORGE-1.2.4 / dev-fahim-code/NETFORGE).
+
+IMPORT (2 minutes)
+  1. Close Visual Studio. In git, commit or stash your current work (or make a branch),
+     so you can compare or go back.
+  2. Unzip this zip INTO THE ROOT of your repository: the folder that contains the
+     "NetForge" and "NetForge.Tests" folders. Say "Yes to all" when Windows asks to
+     replace files.
+        Replaced (9):  NetForge\MainWindow.xaml, MainWindow.xaml.cs, NetOps.cs,
+                       OutputBox.cs, AppSettings.cs, NetForge.Tests\NetForge.Tests.csproj,
+                       README.md, PRIVACY.md, CHANGELOG.md
+        Added (29):    NetForge\Infrastructure\*, Services\*, ViewModels\*, Views\*
+                       and 3 test files in NetForge.Tests\
+  3. NO project (.csproj) edit is needed. The SDK includes new .cs and .xaml files by itself.
+  4. Open the solution and build:
+        dotnet build NetForge\NETFORGE.csproj -c Release
+        dotnet test  NetForge.Tests\NetForge.Tests.csproj -c Release
+
+  Prefer git? Copy only the NEW files (the folders listed above), then for the 9 existing
+  files run, from the repo root:
+        git apply --whitespace=nowarn changes-to-existing-files.patch
+  The patch shows exactly what was changed in each existing file.
+
+IMPORTANT: THIS CODE WAS NOT COMPILED OR RUN
+  It was written without access to the .NET SDK or Windows. It passed static checks
+  (XAML is valid XML, every event handler / binding / resource key resolves, braces
+  balance, every NetOps member that is called exists), but a real build may still show
+  a small compile error. Please build once and send me the first error text if there is one.
+
+CHECK THESE BY HAND AFTER THE FIRST BUILD (about 5 minutes)
+  DNS manager
+    [ ] "ACTIVE NOW" card shows your servers; the matching provider has an ACTIVE badge
+    [ ] Custom DNS section is visible without selecting anything; Save servers, close and
+        reopen the app: the boxes are filled again
+    [ ] Find fastest DNS: spinner + stage + progress bar; log hidden until "See more"
+    [ ] Apply DNS / Restore automatic DNS still make a backup and "Undo last change" works
+  Diagnostics
+    [ ] "Game region diagnostic" card: Run region test shows progress and results in the card
+  Settings
+    [ ] Change theme: applies at once; close with the X, reopen: still set
+    [ ] Reset settings: confirmation, then the window shows the defaults without a restart
+    [ ] Check for updates: with internet shows "up to date" or "newer version"; with Wi-Fi
+        off shows a plain error (and nothing is sent unless you press the button)
+    [ ] Export backups and settings...: creates a zip with Backups\ and settings.json
+  Uninstall (try it on a COPY or a test PC first!)
+    [ ] Settings > Uninstall...: Uninstall stays disabled until you export or tick
+        "I do not need a backup"; exporting INTO %LOCALAPPDATA%\NETFORGE is refused
+    [ ] After confirming, NETFORGE closes and within ~10 seconds its folder,
+        %LOCALAPPDATA%\NETFORGE and the shortcuts are gone
+
+BEFORE YOU PUBLISH A RELEASE
+  "Check for updates" compares the running version (<Version> in NETFORGE.csproj, now 1.3.0)
+  with the latest GitHub release tag. Bump <Version> and tag the release with the same number
+  (for example v1.4.0), otherwise the button will report a wrong result.
