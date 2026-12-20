@@ -2,7 +2,7 @@ $ErrorActionPreference = "Stop"
 $project = Join-Path $PSScriptRoot "NetForge\NETFORGE.csproj"
 $out = Join-Path $PSScriptRoot "dist"
 if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
-    throw ".NET 8 SDK not found. Install it from https://dotnet.microsoft.com/download/dotnet/8.0"
+    throw ".NET 10 SDK not found. Install it from https://dotnet.microsoft.com/download/dotnet/10.0"
 }
 # A running NETFORGE.exe locks dist\NETFORGE.exe and breaks the build, so close it first.
 $running = Get-Process -Name NETFORGE -ErrorAction SilentlyContinue
@@ -11,8 +11,8 @@ if ($running) {
     $running | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 1
     if (Get-Process -Name NETFORGE -ErrorAction SilentlyContinue) {
-        # NETFORGE now runs as administrator, and a normal PowerShell window is not allowed to close it.
-        Write-Warning "NETFORGE is still running (it runs as administrator). Close it yourself (or open PowerShell as administrator and run this again). Building into a new folder meanwhile."
+        # A copy started with 'Run as administrator' cannot be closed from a normal PowerShell window.
+        Write-Warning "NETFORGE is still running (if it was started as administrator, close it yourself or run this from an administrator PowerShell). Building into a new folder meanwhile."
     }
 }
 

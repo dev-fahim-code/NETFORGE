@@ -82,7 +82,9 @@ public partial class MainWindow : Window
         ApplyWindowSettings();
 
         AdminStatus.Text = NetOps.IsAdmin() ? "Administrator mode · no UAC prompts" : "Standard mode · UAC prompt on apply";
-        AdminButton.Visibility = NetOps.IsAdmin() ? Visibility.Collapsed : Visibility.Visible;
+        // Relaunching an exe that sits in a user-writable folder as administrator would run whatever replaced it
+        // with full rights after one UAC click, so the button only shows for a copy in a protected folder.
+        AdminButton.Visibility = !NetOps.IsAdmin() && NetOps.CanOfferSelfElevation() ? Visibility.Visible : Visibility.Collapsed;
 
         RecentList.ItemsSource = _recent;
         foreach (var box in new[] { OverviewOutput, TuneOutput, TcpOutput, DiagOutput, BackupOutput })
@@ -879,6 +881,7 @@ public partial class MainWindow : Window
 
     private void AdminButton_Click(object sender, RoutedEventArgs e)
     {
+        if (!NetOps.CanOfferSelfElevation()) return;
         if (!Confirm("Restart NETFORGE as administrator?\n\nWindows asks for permission once. After that NETFORGE won't ask again before each change.")) return;
         try
         {
@@ -907,7 +910,8 @@ public partial class MainWindow : Window
         var set = NetOps.LatestBackup();
         if (set == null)
         {
-            output.Text = "No backup found yet. A backup is created automatically before every change you make in NETFORGE.";
+            output.Text = "No verified backup found yet. A backup is created automatically before every change you make in NETFORGE.\n" +
+                          "Backups made by an older NETFORGE, or edited since, are not used here; pick one yourself with \"Restore backup file...\" if you trust it.";
             if (fromOverview) OverviewOutput.BringIntoView();
             return;
         }
@@ -953,8 +957,23 @@ public partial class MainWindow : Window
         };
         if (dialog.ShowDialog() != true) return;
         string file = dialog.FileName;
-        if (!Confirm($"Restore this network configuration?\n\n{file}\n\nIt can change multiple interface settings. A safety backup of the current configuration is created first.")) return;
-        await RunAsync("Restore backup", BackupOutput, () => NetOps.RestoreBackup(file));
+
+        // Find out before asking anything whether this is a file NETFORGE made on this PC and left unchanged.
+        BackupTrustState trust;
+        try { trust = NetOps.GetBackupTrust(file); }
+        catch (Exception ex) { BackupOutput.Text = "ERROR: " + ex.Message; return; }
+        if (trust == BackupTrustState.Modified)
+        {
+            BackupOutput.Text = "ERROR: Restore cancelled: this backup was changed after NETFORGE saved it, so it is not trusted. Nothing was changed.";
+            return;
+        }
+        string warning = trust == BackupTrustState.Unknown
+            ? "\n\nWARNING: NETFORGE cannot confirm that it made this file on this PC (it may come from an older version or another PC, or someone may have edited it). " +
+              "Restoring applies exactly what the file says, including DNS servers and adapter settings. Only continue if you trust where it came from."
+            : "";
+        if (!Confirm($"Restore this network configuration?\n\n{file}\n\nIt can change multiple interface settings. A safety backup of the current configuration is created first.{warning}")) return;
+        bool allowUnverified = trust == BackupTrustState.Unknown;
+        await RunAsync("Restore backup", BackupOutput, () => NetOps.RestoreBackup(file, allowUnverified));
     }
 
     // ------------------------------------------------------------------ adapter tuning

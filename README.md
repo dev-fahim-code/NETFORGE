@@ -1,16 +1,16 @@
-# NETFORGE 1.3.0
+# NETFORGE 1.3.1
 
-Minimal, portable Windows network utility with a dark and a light theme. Built with native WPF/.NET 8; no Electron, browser runtime, Python, tray icon, startup task, service, telemetry, scheduled task, or background monitor.
+Minimal, portable Windows network utility with a dark and a light theme. Built with native WPF/.NET 10; no Electron, browser runtime, Python, tray icon, startup task, service, telemetry, scheduled task, or background monitor.
 
 ## Download
-The newest version is always on the [**Releases page**](https://github.com/dev-fahim-code/NETFORGE/releases/latest). Download `NETFORGE-v1.3.0-win-x64.zip` (the number in the file name is the version), unzip it and run `NETFORGE.exe`. Nothing needs to be installed: the EXE includes .NET.
+The newest version is always on the [**Releases page**](https://github.com/dev-fahim-code/NETFORGE/releases/latest). Download `NETFORGE-v1.3.1-win-x64.zip` (the number in the file name is the version), unzip it and run `NETFORGE.exe`. Nothing needs to be installed: the EXE includes .NET.
 
 Works on **Windows 10 (version 1607 or newer) and Windows 11**, 64-bit.
 
 The EXE is not code-signed, so Windows SmartScreen may say "Unknown publisher" (More info > Run anyway). Some antivirus programs can also flag unsigned tools like this one by mistake. To check that your download is genuine, compare its SHA-256 with `SHA256SUMS.txt` on the release page. Open PowerShell in the folder where you saved the zip and run (use the file name of the version you downloaded):
 
 ```powershell
-Get-FileHash .\NETFORGE-v1.3.0-win-x64.zip -Algorithm SHA256
+Get-FileHash .\NETFORGE-v1.3.1-win-x64.zip -Algorithm SHA256
 ```
 
 Not sure of the file name? This checks whichever NETFORGE zip is in the folder:
@@ -46,7 +46,7 @@ Every output box is colour-coded (green = done, amber = note, red = error) with 
 
 ## Build requirements
 - Windows 10/11
-- .NET 8 SDK (Windows)
+- .NET 10 SDK (Windows)
 - PowerShell 5.1 (built into Windows)
 
 ## Build portable single-file EXE
@@ -66,15 +66,17 @@ Output: `dist\NETFORGE.exe`. The EXE includes the .NET runtime, so it runs witho
 ```
 
 ## Running
-NETFORGE starts as administrator: Windows shows one UAC prompt when you open it, and after that changes need no further prompts. Declining the prompt simply means the app does not start. (To start without administrator rights, set `requestedExecutionLevel` to `asInvoker` in `NetForge\app.manifest` and rebuild; then each change asks for permission, and the sidebar has a **Restart as administrator** button.)
+NETFORGE itself runs **without** administrator rights. Reading information (adapters, DNS in use, diagnostics) needs no prompt. When you apply a change, only that step runs elevated: Windows shows one UAC prompt for it, and declining the prompt changes nothing. Only Windows PowerShell from the system folder is elevated, never `NETFORGE.exe`, so a program that replaces the EXE in your user folder gains nothing from your UAC approval. If you start NETFORGE yourself with *Run as administrator*, no prompts appear. The sidebar button **Restart as administrator** is shown only for a copy installed in a protected folder such as `C:\Program Files`; the default install location (`%LOCALAPPDATA%\Programs\NETFORGE`) is writable by any program running as you, so it is not offered there.
 
 ## Where files are kept (`%LOCALAPPDATA%\NETFORGE`)
-- `Backups\` - `NETFORGE_netsh_*.txt` (network configuration) and `NETFORGE_adapter_properties_*.csv` (driver settings). By default the newest 30 are kept; change this in Settings (10, 30, 50 or 100).
+- `Backups\` - `NETFORGE_netsh_*.txt` (network configuration) and `NETFORGE_adapter_properties_*.csv` (driver settings). By default the newest 30 are kept; change this in Settings (10, 30, 50 or 100). When a backup is made, its SHA-256 fingerprint is also recorded in `HKLM\SOFTWARE\NETFORGE\Backups`, which only administrators can write (see Undo).
 - `Logs\netforge.log` - what NETFORGE did and any errors (useful when reporting a bug).
 - `settings.json` - window size/position and your last choices.
 
 ## Undo
 Before every change NETFORGE saves a backup. **Undo last change** restores the newest one: the network configuration and any adapter driver settings that changed since. A safety copy of the state before the undo is also saved (`NETFORGE_prerestore_*`), which Undo ignores, so pressing Undo twice does not flip back and forth.
+
+The backup folder can be changed by any program running as you, so NETFORGE only trusts a backup whose fingerprint matches the one it recorded when it made the file. **Undo** uses only such backups; a file that was edited, replaced or added afterwards is skipped. **Restore backup file...** refuses a file that no longer matches its record, and shows a clear warning before restoring one with no record at all (made by an older NETFORGE, or on another PC). Backups made by versions before 1.3.1 have no record, so use **Restore backup file...** for them.
 
 ## Notes and limits
 - DNS can affect lookup speed, filtering and privacy; it does not directly reduce game-server ping.
@@ -92,8 +94,9 @@ Before every change NETFORGE saves a backup. **Undo last change** restores the n
 ## Safety
 - Every apply action asks for confirmation.
 - DNS, adapter, TCP, MTU, reset and restore actions create a backup first, inside the same elevated step.
-- The elevated script is verified by SHA-256 before it runs, so it cannot be swapped after creation.
-- Restore and Undo check the backup file first and refuse one that contains anything other than network interface settings. A refused file changes nothing.
+- The elevated script is verified by SHA-256 before it runs, so it cannot be swapped after creation, and it reports back through a private pipe instead of writing to a file in your temp folder.
+- Restore and Undo check the backup file first: exact file name, a real local file (no links or network paths), the recorded fingerprint, and only an explicit list of network interface commands and adapter settings. Adapter names and settings in a backup are matched as plain text against the adapters and driver settings that exist right now. A refused file changes nothing.
+- The uninstaller never follows folder links (junctions, symbolic links): a link inside a NETFORGE folder is removed as a link and what it points to is left alone.
 - No automatic tuning on launch. No background activity after closing the window. No telemetry. No automatic update checks or downloads.
 
 ## Report a bug

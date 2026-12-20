@@ -49,7 +49,7 @@ public static class NetOps
 {
     static NetOps()
     {
-        // Needed so netsh/ipconfig output (OEM code page) can be decoded on .NET 8.
+        // Needed so netsh/ipconfig output (OEM code page) can be decoded on .NET 10.
         try { Encoding.RegisterProvider(CodePagesEncodingProvider.Instance); } catch { }
     }
 
@@ -73,20 +73,22 @@ public static class NetOps
         catch { return false; }
     }
 
+    /// <summary>
+    /// True when this copy of NETFORGE.exe sits in a folder ordinary users cannot write to (Program Files, Windows).
+    /// Only then is "Restart as administrator" safe to offer; see <see cref="ElevationPolicy"/>.
+    /// </summary>
+    public static bool CanOfferSelfElevation() => ElevationPolicy.IsProtectedLocation(Environment.ProcessPath, new[]
+    {
+        Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+        Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+        Environment.GetFolderPath(Environment.SpecialFolder.Windows)
+    });
+
     /// <summary>Windows 11 (build 22000+) supports DNS over HTTPS through PowerShell.</summary>
     public static bool SupportsDoh() => Environment.OSVersion.Version.Build >= 22000;
 
     /// <summary>Escape text for use inside a PowerShell single-quoted string (incl. curly quotes).</summary>
-    public static string Q(string s)
-    {
-        var sb = new StringBuilder(s.Length + 4);
-        foreach (char c in s)
-        {
-            sb.Append(c);
-            if (c is '\'' or '‘' or '’' or '‚' or '‛') sb.Append(c);
-        }
-        return sb.ToString();
-    }
+    public static string Q(string s) => ElevatedScript.Quote(s);
 
     /// <summary>
     /// Strict dotted-quad IPv4 check. Returns the canonical text (so forms like 0x08.8.8.8, which
@@ -325,59 +327,32 @@ public static class NetOps
             $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand {encoded}", 60000);
     }
 
-    private const string ElevWrapper = @"
-$ErrorActionPreference = 'Continue'
-$ProgressPreference = 'SilentlyContinue'
-$out = '@@OUT@@'
-try {
-  & {
-@@BODY@@
-  } *>&1 | ForEach-Object { Add-Content -LiteralPath $out -Value (([string]$_).TrimEnd()) -Encoding UTF8 }
-  exit 0
-} catch {
-  Add-Content -LiteralPath $out -Value ('ERROR: ' + $_.Exception.Message) -Encoding UTF8
-  exit 1
-}
-";
-
-    // The elevated process only receives this tiny bootstrap on its command line. It verifies the
-    // SHA-256 of the script file before running it, so another process cannot swap the script
-    // between writing it and the UAC-elevated launch.
-    private const string Bootstrap = @"
-$ErrorActionPreference='Stop'
-$b=[IO.File]::ReadAllBytes('@@PATH@@')
-$h=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)).Replace('-','')
-if($h -ne '@@HASH@@'){ exit 9 }
-Invoke-Expression ([Text.Encoding]::UTF8.GetString($b))
-";
-
     /// <summary>
     /// Run a PowerShell script with administrator rights and capture its output; throws if it failed.
     /// Normal mode: one UAC prompt per call (declining throws Win32Exception 1223).
     /// If NETFORGE itself was started as administrator, no prompt is shown at all.
+    ///
+    /// Only the script runs elevated, never NETFORGE.exe: the elevated process is Windows PowerShell from the
+    /// system folder, started with a tiny command line that carries the SHA-256 of the script file (see
+    /// <see cref="ElevatedScript"/>). Results come back through a private named pipe, so the elevated side never
+    /// writes to a path in a user-writable folder.
     /// </summary>
     public static string RunElevated(string body, int timeoutMs = 180000)
     {
-        string id = Guid.NewGuid().ToString("N");
-        string tmp = Path.GetTempPath();
-        string ps1 = Path.Combine(tmp, $"netforge_{id}.ps1");
-        string outFile = Path.Combine(tmp, $"netforge_{id}.out");
+        string ps1 = Path.Combine(Path.GetTempPath(), $"netforge_{Guid.NewGuid():N}.ps1");
+        using var pipe = new ElevatedOutputPipe();   // listening before the elevated process exists
         try
         {
-            File.WriteAllText(outFile, "", new UTF8Encoding(false));
-            string wrapper = ElevWrapper.Replace("@@OUT@@", Q(outFile)).Replace("@@BODY@@", body);
-            byte[] bytes = new UTF8Encoding(false).GetBytes(wrapper);
-            File.WriteAllBytes(ps1, bytes);
-            string hash = Convert.ToHexString(SHA256.HashData(bytes));
-            string boot = Bootstrap.Replace("@@PATH@@", Q(ps1)).Replace("@@HASH@@", hash);
-            string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(boot));
-            string args = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}";
+            var launch = ElevatedScript.Prepare(body, ps1, pipe.Name);
+            // CreateNew: never write through a file or link that already exists at this path.
+            using (var fs = new FileStream(ps1, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
+                fs.Write(launch.ScriptBytes, 0, launch.ScriptBytes.Length);
 
             ProcessStartInfo psi;
             if (IsAdmin())
-                psi = new ProcessStartInfo(PowerShellExe, args) { UseShellExecute = false, CreateNoWindow = true };
+                psi = new ProcessStartInfo(PowerShellExe, launch.Arguments) { UseShellExecute = false, CreateNoWindow = true };
             else
-                psi = new ProcessStartInfo(PowerShellExe, args)
+                psi = new ProcessStartInfo(PowerShellExe, launch.Arguments)
                 {
                     UseShellExecute = true,
                     Verb = "runas",
@@ -388,9 +363,11 @@ Invoke-Expression ([Text.Encoding]::UTF8.GetString($b))
             if (!p.WaitForExit(timeoutMs))
                 throw new TimeoutException("The operation timed out. It may still be running; check the result before retrying.");
 
-            string text = ReadOut(outFile);
-            if (p.ExitCode == 9)
+            string text = pipe.Finish();
+            if (p.ExitCode == ElevatedScript.ExitIntegrity)
                 throw new InvalidOperationException("The elevated script failed its integrity check, so it was not run. Nothing was changed.");
+            if (p.ExitCode == ElevatedScript.ExitNoChannel)
+                throw new InvalidOperationException("NETFORGE could not open its private result channel to the elevated step, so the step was not run. Nothing was changed.");
             if (p.ExitCode != 0)
                 throw new InvalidOperationException(text.Length > 0 ? text : $"The operation failed (exit code {p.ExitCode}).");
             return text;
@@ -398,14 +375,7 @@ Invoke-Expression ([Text.Encoding]::UTF8.GetString($b))
         finally
         {
             TryDelete(ps1);
-            TryDelete(outFile);
         }
-    }
-
-    private static string ReadOut(string path)
-    {
-        try { return File.ReadAllText(path, Encoding.UTF8).Replace("﻿", "").Trim(); }
-        catch { return ""; }
     }
 
     private static void TryDelete(string path)
@@ -425,6 +395,16 @@ if ($rows.Count -gt 0) {
 } else {
   'No adapter advanced properties found.' | Out-File -LiteralPath '@@PROPS@@' -Encoding Default -ErrorAction Stop
 }
+# Record a fingerprint of both files where only administrators can write (HKLM). Undo and restore use it to
+# tell a file NETFORGE made from one that was edited, replaced or planted afterwards.
+try {
+  $lk = 'HKLM:\SOFTWARE\NETFORGE\Backups'
+  if (-not (Test-Path -LiteralPath $lk)) { New-Item -Path $lk -Force -ErrorAction Stop | Out-Null }
+  foreach ($bf in @('@@DUMP@@', '@@PROPS@@')) {
+    $fp = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($bf))).Replace('-','').ToLowerInvariant()
+    New-ItemProperty -LiteralPath $lk -Name ([IO.Path]::GetFileName($bf)) -Value $fp -PropertyType String -Force -ErrorAction Stop | Out-Null
+  }
+} catch { 'WARNING: could not record a fingerprint for this backup (' + $_.Exception.Message + '). It can still be restored with Restore backup file, after a warning.' }
 'Backup created:'
 '  @@DUMP@@'
 '  @@PROPS@@'
@@ -432,73 +412,156 @@ if ($rows.Count -gt 0) {
 ";
 
     /// <summary>Script text that writes a backup pair (netsh dump + adapter-property CSV). prefix = netsh or prerestore.</summary>
-    private static string BackupScript(string prefix = "netsh")
+    private static string BackupScript(string prefix = "netsh", string? dir = null)
     {
-        Directory.CreateDirectory(BackupDir); // created as the normal user so the folder stays user-owned
+        dir ??= BackupDir;
+        Directory.CreateDirectory(dir); // created as the normal user so the folder stays user-owned
         string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss_fff", CultureInfo.InvariantCulture);
-        string dump = Path.Combine(BackupDir, $"NETFORGE_{prefix}_{stamp}.txt");
-        string props = Path.Combine(BackupDir, $"NETFORGE_adapter_properties_{stamp}.csv");
+        string dump = Path.Combine(dir, $"NETFORGE_{prefix}_{stamp}.txt");
+        string props = Path.Combine(dir, $"NETFORGE_adapter_properties_{stamp}.csv");
         return BackupTemplate
-            .Replace("@@DIR@@", Q(BackupDir))
+            .Replace("@@DIR@@", Q(dir))
             .Replace("@@DUMP@@", Q(dump))
             .Replace("@@PROPS@@", Q(props));
     }
 
     public static string CreateBackup() => RunElevated(BackupScript());
 
-    private static readonly Regex BackupNameRx = new(
-        @"^NETFORGE_(?<kind>netsh|prerestore)_(?<stamp>\d{8}_\d{6}(?:_\d{3})?)\.txt$", RegexOptions.Compiled);
+    private static IBackupLedger Ledger => new RegistryBackupLedger();
 
-    /// <summary>The newest automatic backup (made right before the last change). Safety backups from restores are ignored.</summary>
-    public static BackupSet? LatestBackup()
+    /// <summary>
+    /// The newest automatic backup (made right before the last change) that NETFORGE can prove it made: its
+    /// fingerprint is recorded and still matches, and so is the adapter-settings CSV if there is one. Files that were
+    /// changed, planted or made by an older version are skipped. Safety backups from restores are ignored.
+    /// </summary>
+    public static BackupSet? LatestBackup() => LatestBackup(BackupDir, Ledger);
+
+    internal static BackupSet? LatestBackup(string backupDir, IBackupLedger ledger)
     {
         try
         {
-            if (!Directory.Exists(BackupDir)) return null;
-            var file = new DirectoryInfo(BackupDir).GetFiles("NETFORGE_netsh_*.txt")
-                .Where(f => BackupNameRx.IsMatch(f.Name))
-                .OrderByDescending(f => f.Name)
-                .FirstOrDefault();
-            if (file == null) return null;
-            string stamp = BackupNameRx.Match(file.Name).Groups["stamp"].Value;
-            string csv = Path.Combine(BackupDir, $"NETFORGE_adapter_properties_{stamp}.csv");
-            return new BackupSet(file.FullName, File.Exists(csv) ? csv : null, file.LastWriteTime);
+            if (!Directory.Exists(backupDir)) return null;
+            foreach (var file in new DirectoryInfo(backupDir).GetFiles("NETFORGE_netsh_*.txt")
+                         .Where(f => BackupFiles.NetshNameRx.IsMatch(f.Name))
+                         .OrderByDescending(f => f.Name)
+                         .Take(200))   // bounded, but far more than a normal folder holds
+            {
+                if (!BackupFiles.IsRegularFile(file) || file.Length > BackupValidator.MaxFileBytes) continue;
+                if (BackupFiles.Evaluate(file.Name, File.ReadAllBytes(file.FullName), ledger) != BackupTrustState.Verified) continue;
+
+                string stamp = BackupFiles.NetshNameRx.Match(file.Name).Groups["stamp"].Value;
+                var csv = new FileInfo(Path.Combine(backupDir, BackupFiles.CsvNameFor(stamp)));
+                string? csvPath = null;
+                if (csv.Exists)
+                {
+                    // Same rule RestoreBackup applies: a CSV that cannot be verified makes the whole set unusable.
+                    if (!BackupFiles.IsRegularFile(csv) || csv.Length > BackupValidator.MaxFileBytes) continue;
+                    if (BackupFiles.Evaluate(csv.Name, File.ReadAllBytes(csv.FullName), ledger) != BackupTrustState.Verified) continue;
+                    csvPath = csv.FullName;
+                }
+                return new BackupSet(file.FullName, csvPath, file.LastWriteTime);
+            }
+            return null;
         }
         catch { return null; }
     }
 
     /// <summary>
+    /// How far the given backup file can be trusted (see <see cref="BackupTrustState"/>). Throws
+    /// InvalidOperationException with a plain message for a path that is not an acceptable backup file at all.
+    /// </summary>
+    public static BackupTrustState GetBackupTrust(string netshPath) => GetBackupTrustFor(netshPath, Ledger);
+
+    internal static BackupTrustState GetBackupTrustFor(string netshPath, IBackupLedger ledger)
+    {
+        string full = BackupFiles.RequireUsableFile(netshPath);
+        return BackupFiles.Evaluate(Path.GetFileName(full), ReadBackupFile(full), ledger);
+    }
+
+    private const string CsvRestoreTemplate = @"
+''
+'Checking adapter driver settings...'
+$restored = 0
+$issues = 0
+$csv = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('@@CSV@@'))
+# Names and keywords from the file are only compared as plain text, never used as wildcards, and the identifiers
+# handed to the cmdlets come from the live adapter and property objects, not from the file. A value the driver
+# itself lists as the allowed choices must be one of them.
+$physical = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue)
+foreach ($r in @($csv | ConvertFrom-Csv)) {
+  if ([string]::IsNullOrEmpty($r.RegistryKeyword) -or [string]::IsNullOrEmpty($r.RegistryValue)) { continue }
+  $ad = $physical | Where-Object { $_.Name -eq $r.Name } | Select-Object -First 1
+  if (-not $ad) { 'SKIP: adapter not found: ' + $r.Name; $issues++; continue }
+  $esc = [WildcardPattern]::Escape($ad.Name)
+  $cur = Get-NetAdapterAdvancedProperty -Name $esc -ErrorAction SilentlyContinue | Where-Object { $_.RegistryKeyword -eq $r.RegistryKeyword } | Select-Object -First 1
+  if (-not $cur) { continue }
+  if (($cur.RegistryValue -join ',') -eq $r.RegistryValue) { continue }
+  $new = @($r.RegistryValue -split ',')
+  $allowed = @($cur.ValidRegistryValues | Where-Object { $null -ne $_ })
+  if ($allowed.Count -gt 0 -and @($new | Where-Object { $allowed -notcontains $_ }).Count -gt 0) {
+    'SKIP: ' + $ad.Name + ' / ' + $cur.DisplayName + ' - the driver does not accept that value.'; $issues++; continue
+  }
+  try {
+    Set-NetAdapterAdvancedProperty -Name $esc -RegistryKeyword $cur.RegistryKeyword -RegistryValue $new -NoRestart -ErrorAction Stop
+    'RESTORED: ' + $ad.Name + ' / ' + $cur.DisplayName + ' = ' + $r.DisplayValue
+    $restored++
+  } catch { 'FAIL: ' + $ad.Name + ' / ' + $cur.DisplayName + ' - ' + $_.Exception.Message; $issues++ }
+}
+if ($restored -eq 0 -and $issues -eq 0) { 'Adapter driver settings already match the backup.' }
+";
+
+    /// <summary>
     /// Restore a backup: network configuration (netsh dump) plus any adapter settings that changed since
     /// (from the matching CSV). A safety backup of the current state is made first.
     ///
-    /// The backup folder is writable by any program running as the user, so the files are never trusted:
-    /// each is read once and checked by <see cref="BackupValidator"/>, and exactly the bytes that passed are
-    /// embedded in the elevated script (which RunElevated verifies by SHA-256). Nothing is executed from the
-    /// original path, so the file cannot be swapped between the check and the restore. A file that fails the
-    /// check is refused before any UAC prompt and nothing is changed.
+    /// The backup folder is writable by any program running as the user, so the files are never trusted on their
+    /// own. Four independent checks, all before any UAC prompt, and a failure of any one changes nothing:
+    ///  1. the path must be a local, regular file with an exact NETFORGE backup name (no links, no network paths);
+    ///  2. the file must match the fingerprint the elevated backup step recorded in HKLM (administrator-only
+    ///     writable). A file that was changed is refused; one with no record (older version, another PC) is refused
+    ///     unless the caller passes allowUnverified after warning the user;
+    ///  3. <see cref="BackupValidator"/> allows only an explicit list of netsh commands and adapter properties;
+    ///  4. exactly the bytes that passed are embedded in the elevated script (verified by SHA-256 in
+    ///     <see cref="ElevatedScript"/>) and nothing is executed from the original path.
     /// </summary>
-    public static string RestoreBackup(string netshPath)
-    {
-        if (!File.Exists(netshPath)) throw new FileNotFoundException("Backup file not found.", netshPath);
+    public static string RestoreBackup(string netshPath, bool allowUnverified = false) =>
+        RunElevated(BuildRestoreScript(netshPath, allowUnverified, Ledger, BackupDir));
 
-        byte[] netshBytes = ReadBackupFile(netshPath);
+    /// <summary>
+    /// All of the checks described on <see cref="RestoreBackup"/> plus the text of the elevated script. Nothing is
+    /// run here, so the refusal rules can be unit tested; it throws before any UAC prompt when a file is not trusted.
+    /// </summary>
+    internal static string BuildRestoreScript(string netshPath, bool allowUnverified, IBackupLedger ledger, string backupDir)
+    {
+        string full = BackupFiles.RequireUsableFile(netshPath);
+        string name = Path.GetFileName(full);
+        byte[] netshBytes = ReadBackupFile(full);
+
+        var trust = BackupFiles.Evaluate(name, netshBytes, ledger);
+        if (trust == BackupTrustState.Modified) throw ModifiedBackup(name);
+        if (trust == BackupTrustState.Unknown && !allowUnverified)
+            throw new InvalidOperationException(
+                $"Restore cancelled: NETFORGE has no record of making '{name}' on this PC, so it cannot confirm the file is unchanged. Nothing was changed.");
+
         var check = BackupValidator.ValidateNetshDump(netshBytes, AnsiEncoding());
-        if (!check.Ok) throw RejectedBackup(netshPath, check);
+        if (!check.Ok) throw RejectedBackup(full, check);
 
         string? csvText = null;
-        var m = BackupNameRx.Match(Path.GetFileName(netshPath));
-        if (m.Success)
+        string stamp = BackupFiles.NetshNameRx.Match(name).Groups["stamp"].Value;
+        string csvPath = Path.Combine(Path.GetDirectoryName(full) ?? backupDir, BackupFiles.CsvNameFor(stamp));
+        if (File.Exists(csvPath))
         {
-            string dir = Path.GetDirectoryName(netshPath) ?? BackupDir;
-            string candidate = Path.Combine(dir, $"NETFORGE_adapter_properties_{m.Groups["stamp"].Value}.csv");
-            if (File.Exists(candidate))
-            {
-                var csvCheck = BackupValidator.ValidateAdapterCsv(ReadBackupFile(candidate), out csvText);
-                if (!csvCheck.Ok) throw RejectedBackup(candidate, csvCheck);
-            }
+            BackupFiles.RequireRegularFile(csvPath);
+            byte[] csvBytes = ReadBackupFile(csvPath);
+            var csvTrust = BackupFiles.Evaluate(Path.GetFileName(csvPath), csvBytes, ledger);
+            // The two files of a set are recorded together, so a verified dump must come with a verified CSV.
+            if (csvTrust == BackupTrustState.Modified || (trust == BackupTrustState.Verified && csvTrust != BackupTrustState.Verified))
+                throw ModifiedBackup(Path.GetFileName(csvPath));
+            var csvCheck = BackupValidator.ValidateAdapterCsv(csvBytes, out csvText);
+            if (!csvCheck.Ok) throw RejectedBackup(csvPath, csvCheck);
         }
 
-        var sb = new StringBuilder(BackupScript("prerestore"));
+        var sb = new StringBuilder(BackupScript("prerestore", backupDir));
         sb.AppendLine("'Restoring network configuration...'");
         // The checked bytes are written to a new file under C:\Windows\Temp (users cannot modify files an
         // administrator creates there) and that copy is what netsh runs.
@@ -514,28 +577,10 @@ if ($rows.Count -gt 0) {
         sb.AppendLine("  if ($o) { $o }");
         sb.AppendLine("} finally { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }");
         if (csvText != null)
-        {
-            string csvB64 = Convert.ToBase64String(new UTF8Encoding(false).GetBytes(csvText));
-            sb.AppendLine("''");
-            sb.AppendLine("'Checking adapter driver settings...'");
-            sb.AppendLine("$restored = 0");
-            sb.AppendLine("$csv = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + csvB64 + "'))");
-            sb.AppendLine("foreach ($r in @($csv | ConvertFrom-Csv)) {");
-            sb.AppendLine("  if ([string]::IsNullOrEmpty($r.RegistryKeyword) -or [string]::IsNullOrEmpty($r.RegistryValue)) { continue }");
-            sb.AppendLine("  $cur = Get-NetAdapterAdvancedProperty -Name $r.Name -RegistryKeyword $r.RegistryKeyword -ErrorAction SilentlyContinue | Select-Object -First 1");
-            sb.AppendLine("  if (-not $cur) { continue }");
-            sb.AppendLine("  if (($cur.RegistryValue -join ',') -eq $r.RegistryValue) { continue }");
-            sb.AppendLine("  try {");
-            sb.AppendLine("    Set-NetAdapterAdvancedProperty -Name $r.Name -RegistryKeyword $r.RegistryKeyword -RegistryValue @($r.RegistryValue -split ',') -NoRestart -ErrorAction Stop");
-            sb.AppendLine("    'RESTORED: ' + $r.Name + ' / ' + $r.DisplayName + ' = ' + $r.DisplayValue");
-            sb.AppendLine("    $restored++");
-            sb.AppendLine("  } catch { 'FAIL: ' + $r.Name + ' / ' + $r.DisplayName + ' - ' + $_.Exception.Message }");
-            sb.AppendLine("}");
-            sb.AppendLine("if ($restored -eq 0) { 'Adapter driver settings already match the backup.' }");
-        }
+            sb.Append(CsvRestoreTemplate.Replace("@@CSV@@", Convert.ToBase64String(new UTF8Encoding(false).GetBytes(csvText))));
         sb.AppendLine("''");
         sb.AppendLine("'Done. If an adapter setting does not take effect, disconnect/reconnect the adapter or restart Windows.'");
-        return RunElevated(sb.ToString());
+        return sb.ToString();
     }
 
     private static byte[] ReadBackupFile(string path)
@@ -544,6 +589,13 @@ if ($rows.Count -gt 0) {
         if (fi.Length > BackupValidator.MaxFileBytes)
             throw new InvalidOperationException($"Restore cancelled: '{fi.Name}' is larger than a NETFORGE backup should be. Nothing was changed.");
         return File.ReadAllBytes(path);
+    }
+
+    private static InvalidOperationException ModifiedBackup(string name)
+    {
+        AppLog.Error($"Restore refused for {name}: it no longer matches the fingerprint NETFORGE recorded.");
+        return new InvalidOperationException(
+            $"Restore cancelled: '{name}' was changed after NETFORGE saved it, so it is not trusted. Nothing was changed.");
     }
 
     private static InvalidOperationException RejectedBackup(string path, BackupCheck check)
@@ -561,11 +613,14 @@ if ($rows.Count -gt 0) {
         try
         {
             if (!Directory.Exists(BackupDir)) return 0;
-            var stampRx = new Regex(@"(\d{8}_\d{6}(?:_\d{3})?)");
+            // Only files with exactly the names NETFORGE gives its backups; nothing else in the folder is touched.
+            var nameRx = new Regex(
+                @"^NETFORGE_(?:(?:netsh|prerestore)_(?<s>\d{8}_\d{6}(?:_\d{3})?)\.txt|adapter_properties_(?<s>\d{8}_\d{6}(?:_\d{3})?)\.csv)\z",
+                RegexOptions.CultureInvariant);
             var groups = new DirectoryInfo(BackupDir).GetFiles("NETFORGE_*")
-                .Select(f => (File: f, M: stampRx.Match(f.Name)))
+                .Select(f => (File: f, M: nameRx.Match(f.Name)))
                 .Where(x => x.M.Success)
-                .GroupBy(x => x.M.Groups[1].Value)
+                .GroupBy(x => x.M.Groups["s"].Value)
                 .OrderByDescending(g => g.Key)
                 .Skip(Math.Max(0, keepSets))
                 .ToList();

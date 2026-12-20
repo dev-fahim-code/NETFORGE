@@ -6,18 +6,23 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
+# Read-only by default. Only the publish job below is allowed to write.
 permissions:
-  contents: write
+  contents: read
 
+# Third-party actions are pinned to full commit SHAs (the tag is kept in the comment).
+# To update one, look up the new tag's commit and change both the SHA and the comment.
 jobs:
-  release:
+  build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          dotnet-version: 8.0.x
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: 10.0.x
 
       - name: Verify tag matches project version
         if: github.ref_type == 'tag'
@@ -53,20 +58,36 @@ jobs:
           "$hash  $zip" | Out-File -FilePath SHA256SUMS.txt -Encoding ascii
           Get-Content SHA256SUMS.txt
 
-      - name: Publish GitHub release
-        if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v2
+      # Hand the finished files to the publish job. A tag run uses the name the publish job
+      # downloads; a manual run keeps the old "dev build" name and is never published.
+      - name: Upload build output
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          files: |
-            NETFORGE-*.zip
-            SHA256SUMS.txt
-          generate_release_notes: true
-
-      - name: Keep the files from a manual run
-        if: github.ref_type != 'tag'
-        uses: actions/upload-artifact@v4
-        with:
-          name: NETFORGE-dev-build
+          name: ${{ github.ref_type == 'tag' && 'release-files' || 'NETFORGE-dev-build' }}
           path: |
             NETFORGE-*.zip
             SHA256SUMS.txt
+          if-no-files-found: error
+
+  # The only job with write access. It never checks out or builds repository code,
+  # so nothing from the build can reach the token that is allowed to publish.
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build output
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-files
+          path: release-files
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          files: |
+            release-files/NETFORGE-*.zip
+            release-files/SHA256SUMS.txt
+          generate_release_notes: true

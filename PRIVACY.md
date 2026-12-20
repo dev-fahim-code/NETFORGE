@@ -11,6 +11,8 @@ Everything NETFORGE saves is in `%LOCALAPPDATA%\NETFORGE`:
 
 Delete that folder (or run `uninstall.ps1 -RemoveData`) to remove all of it.
 
+One small item is outside that folder: each time a backup is made, NETFORGE records the backup file's name and SHA-256 fingerprint under `HKLM\SOFTWARE\NETFORGE\Backups`, so it can later tell a genuine backup from a file that was changed. It holds no network settings and no personal data. Removing it needs administrator rights, so the uninstaller leaves it; delete the `HKLM\SOFTWARE\NETFORGE` key in Registry Editor if you want it gone.
+
 ## Network traffic NETFORGE creates
 Only while you use the feature:
 

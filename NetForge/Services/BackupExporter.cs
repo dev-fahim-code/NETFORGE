@@ -12,6 +12,22 @@ public sealed record ExportResult(int Files, long Bytes);
 /// </summary>
 public static class BackupExporter
 {
+    /// <summary>
+    /// Only regular files with exactly the names NETFORGE gives its backups. A link or an unrelated file that happens to
+    /// sit in the folder is never read into the zip (a link could point at any file the user can read).
+    /// </summary>
+    private static IEnumerable<FileInfo> BackupFilesToExport() =>
+        Directory.Exists(NetOps.BackupDir)
+            ? new DirectoryInfo(NetOps.BackupDir).GetFiles("NETFORGE_*")
+                .Where(f => BackupFiles.AnyBackupNameRx.IsMatch(f.Name) && BackupFiles.IsRegularFile(f))
+            : Enumerable.Empty<FileInfo>();
+
+    private static FileInfo? SettingsFileToExport()
+    {
+        var f = new FileInfo(AppInfo.SettingsFile);
+        return f.Exists && BackupFiles.IsRegularFile(f) ? f : null;
+    }
+
     public static string SuggestedName() => $"NETFORGE_export_{DateTime.Now:yyyyMMdd_HHmmss}.zip";
 
     /// <summary>How many restore point files and how many bytes there are right now.</summary>
@@ -22,8 +38,8 @@ public static class BackupExporter
         try
         {
             if (Directory.Exists(NetOps.BackupDir))
-                foreach (var f in new DirectoryInfo(NetOps.BackupDir).GetFiles("NETFORGE_*")) { files++; bytes += f.Length; }
-            if (File.Exists(AppInfo.SettingsFile)) { files++; bytes += new FileInfo(AppInfo.SettingsFile).Length; }
+                foreach (var f in BackupFilesToExport()) { files++; bytes += f.Length; }
+            if (SettingsFileToExport() is { } sf) { files++; bytes += sf.Length; }
         }
         catch (Exception ex) { AppLog.Error("Count backups: " + ex.Message); }
         return new ExportResult(files, bytes);
@@ -42,18 +58,18 @@ public static class BackupExporter
             {
                 if (Directory.Exists(NetOps.BackupDir))
                 {
-                    foreach (var f in new DirectoryInfo(NetOps.BackupDir).GetFiles("NETFORGE_*"))
+                    foreach (var f in BackupFilesToExport())
                     {
                         zip.CreateEntryFromFile(f.FullName, "Backups/" + f.Name, CompressionLevel.Optimal);
                         files++;
                         bytes += f.Length;
                     }
                 }
-                if (File.Exists(AppInfo.SettingsFile))
+                if (SettingsFileToExport() is { } settings)
                 {
-                    zip.CreateEntryFromFile(AppInfo.SettingsFile, "settings.json", CompressionLevel.Optimal);
+                    zip.CreateEntryFromFile(settings.FullName, "settings.json", CompressionLevel.Optimal);
                     files++;
-                    bytes += new FileInfo(AppInfo.SettingsFile).Length;
+                    bytes += settings.Length;
                 }
 
                 var readme = zip.CreateEntry("README.txt");
@@ -66,7 +82,8 @@ public static class BackupExporter
                         "settings.json  Your saved NETFORGE options.\r\n\r\n" +
                         "To use a restore point again: unzip, open NETFORGE > Backup & Restore > \"Restore backup file...\"\r\n" +
                         "and pick the NETFORGE_netsh_*.txt file. Keep the matching .csv next to it. NETFORGE checks the file\r\n" +
-                        "before it restores anything.\r\n" +
+                        "before it restores anything. On another PC, or for a file from an older NETFORGE, it cannot\r\n" +
+                        "confirm that it made the file, so it shows a warning first.\r\n" +
                         "To bring the options back: close NETFORGE, then copy settings.json to %LOCALAPPDATA%\\NETFORGE\\.\r\n");
                 }
             }

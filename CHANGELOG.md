@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## 1.3.1: Security release
+Security
+- **NETFORGE no longer runs as administrator.** The manifest is `asInvoker`; only the PowerShell step for a change is elevated (one UAC prompt per change). Before, a program that replaced `NETFORGE.exe` in the user-writable install folder was run with full rights after you approved the prompt. **Restart as administrator** is now offered only for a copy in a protected folder such as Program Files.
+- **Backups are verified, not just checked.** Each backup's SHA-256 is recorded in `HKLM\SOFTWARE\NETFORGE\Backups` (administrator-write only). **Undo** uses only backups whose fingerprint still matches; **Restore backup file...** refuses a changed file and warns before restoring one with no record. Backups made before 1.3.1 have no record: use **Restore backup file...** for them.
+- **Stricter restore.** The backup must have an exact NETFORGE file name and be a real local file (no symbolic links, junctions, network or device paths). Adapter names and settings from the file are matched as plain text against the adapters and driver settings that exist now (never as wildcards), identifiers passed to the cmdlets come from the live objects, and a value the driver lists as its allowed choices must be one of them.
+- **Private result channel.** The elevated step reports through a named pipe created by NETFORGE instead of appending to a file in your temp folder, so it can no longer be tricked into writing to a path chosen by another program. The script file is created with `CreateNew` and still verified by SHA-256 before it runs.
+- **The uninstaller never follows links.** Windows PowerShell 5.1 can follow a junction or symbolic link inside a folder when deleting it recursively. `Remove-Item -Recurse` is replaced by a delete that removes a link as a link and never enters it, in both the app and `uninstall.ps1`. Every target must be a local folder named `NETFORGE` (or a NETFORGE shortcut/program file), and a `Programs` or `.net` folder that was turned into a link is left alone.
+- **Backup export and prune** only touch files with exactly the names NETFORGE gives its backups and skip links.
+- **Release workflow.** Third-party actions are pinned to full commit SHAs, the workflow is read-only by default, and only a separate publish job (which downloads the build output and never checks out or builds code) has `contents: write`.
+- Tests added for all of the above, including real PowerShell runs with junctions and symbolic links.
+
 New
 - **DNS manager: active DNS.** The page now reads which DNS servers the selected adapter uses right now and highlights them: a green "ACTIVE NOW" card (provider name, IPv4 and IPv6 servers, set by hand or from your router) and an ACTIVE badge on the matching entry of the provider list.
 - **DNS manager: Custom DNS section.** Always visible (no longer hidden behind a "Custom" entry): primary and secondary IPv4 and IPv6, with **Apply custom DNS**, **Save servers** and **Clear**. Applying still makes a backup first and works with Undo.
