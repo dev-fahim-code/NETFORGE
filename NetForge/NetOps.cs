@@ -49,7 +49,7 @@ public static class NetOps
 {
     static NetOps()
     {
-        // Needed so netsh/ipconfig output (OEM code page) can be decoded on .NET 8.
+        // Needed so netsh/ipconfig output (OEM code page) can be decoded on .NET 10.
         try { Encoding.RegisterProvider(CodePagesEncodingProvider.Instance); } catch { }
     }
 

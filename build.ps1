@@ -2,7 +2,7 @@ $ErrorActionPreference = "Stop"
 $project = Join-Path $PSScriptRoot "NetForge\NETFORGE.csproj"
 $out = Join-Path $PSScriptRoot "dist"
 if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
-    throw ".NET 8 SDK not found. Install it from https://dotnet.microsoft.com/download/dotnet/8.0"
+    throw ".NET 10 SDK not found. Install it from https://dotnet.microsoft.com/download/dotnet/10.0"
 }
 # A running NETFORGE.exe locks dist\NETFORGE.exe and breaks the build, so close it first.
 $running = Get-Process -Name NETFORGE -ErrorAction SilentlyContinue

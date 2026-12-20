@@ -1,6 +1,6 @@
 # NETFORGE 1.3.1
 
-Minimal, portable Windows network utility with a dark and a light theme. Built with native WPF/.NET 8; no Electron, browser runtime, Python, tray icon, startup task, service, telemetry, scheduled task, or background monitor.
+Minimal, portable Windows network utility with a dark and a light theme. Built with native WPF/.NET 10; no Electron, browser runtime, Python, tray icon, startup task, service, telemetry, scheduled task, or background monitor.
 
 ## Download
 The newest version is always on the [**Releases page**](https://github.com/dev-fahim-code/NETFORGE/releases/latest). Download `NETFORGE-v1.3.1-win-x64.zip` (the number in the file name is the version), unzip it and run `NETFORGE.exe`. Nothing needs to be installed: the EXE includes .NET.
@@ -46,7 +46,7 @@ Every output box is colour-coded (green = done, amber = note, red = error) with 
 
 ## Build requirements
 - Windows 10/11
-- .NET 8 SDK (Windows)
+- .NET 10 SDK (Windows)
 - PowerShell 5.1 (built into Windows)
 
 ## Build portable single-file EXE
