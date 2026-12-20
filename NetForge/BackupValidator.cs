@@ -32,6 +32,7 @@ public static class BackupValidator
     private const int MaxDepth = 4;
     private const int MaxCsvRows = 5_000;
     private const int MaxCsvField = 1_024;
+    private const int MaxRegistryValue = 256;
 
     // Contexts "pushd" may enter. A dump that uses another context is rejected with a message that names it,
     // so a legitimate one can be added here after checking what it does.
@@ -196,6 +197,9 @@ public static class BackupValidator
                 return BackupCheck.Fail("An adapter name in the adapter settings file is not valid.", lineNo);
             if (f[3].Length > 0 && !KeywordRx.IsMatch(f[3]))
                 return BackupCheck.Fail("A setting name in the adapter settings file is not valid.", lineNo);
+            // Driver values are short (numbers, MAC addresses, a few words); nothing legitimate needs more.
+            if (f[4].Length > MaxRegistryValue)
+                return BackupCheck.Fail("A setting value in the adapter settings file is too long.", lineNo);
         }
 
         text = s;

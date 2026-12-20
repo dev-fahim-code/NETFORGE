@@ -8,7 +8,10 @@ public static class AppLog
 {
     private static readonly object Sync = new();
 
-    public static string LogDir => Path.Combine(
+    /// <summary>Set by unit tests so they never write to the real log.</summary>
+    internal static string? LogDirOverride;
+
+    public static string LogDir => LogDirOverride ?? Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NETFORGE", "Logs");
 
     public static string LogFile => Path.Combine(LogDir, "netforge.log");

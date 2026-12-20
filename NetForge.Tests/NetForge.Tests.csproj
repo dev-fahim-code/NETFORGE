@@ -6,6 +6,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <!-- NetOps is compiled in so the restore/undo refusal rules are tested through the real code; Registry use is Windows-only. -->
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
@@ -22,6 +24,14 @@
     <Compile Include="..\NetForge\Services\ReleaseVersion.cs" Link="ReleaseVersion.cs" />
     <Compile Include="..\NetForge\Services\DnsMatch.cs" Link="DnsMatch.cs" />
     <Compile Include="..\NetForge\Services\UninstallPlan.cs" Link="UninstallPlan.cs" />
+    <!-- Backup trust, elevated-script and pipe helpers, the exporter and NetOps itself contain no WPF, so they are compiled in too. -->
+    <Compile Include="..\NetForge\Services\BackupTrust.cs" Link="BackupTrust.cs" />
+    <Compile Include="..\NetForge\Services\RegistryBackupLedger.cs" Link="RegistryBackupLedger.cs" />
+    <Compile Include="..\NetForge\Services\ElevatedScript.cs" Link="ElevatedScript.cs" />
+    <Compile Include="..\NetForge\Services\ElevatedOutputPipe.cs" Link="ElevatedOutputPipe.cs" />
+    <Compile Include="..\NetForge\Services\ElevationPolicy.cs" Link="ElevationPolicy.cs" />
+    <Compile Include="..\NetForge\NetOps.cs" Link="NetOps.cs" />
+    <Compile Include="..\NetForge\AppLog.cs" Link="AppLog.cs" />
     <None Include="TestData\real-dumps\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
